@@ -148,11 +148,21 @@ class MainActivity : Activity() {
     private var epgAt = 0L
     private var tick = 0
     private var sc = 1f
+    private lateinit var th: Th
+    private lateinit var hero: FrameLayout
+    private lateinit var heroImg: ImageView
+    private lateinit var heroTitle: TextView
+    private lateinit var heroMeta: TextView
+    private lateinit var heroPlot: TextView
+    private var heroFor: String = ""
+    private val infoCache = HashMap<String, Info?>()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density * sc).toInt()
     private fun tsz(v: Float) = v * sc
 
     private val options = listOf(
+        Opt("theme", "Tema", Themes.names, 0),
+        Opt("hero", "Dettagli del film o della serie in alto", listOf("No", "Sì"), 1),
         Opt("adult", "Contenuti per adulti", listOf("Nascosti", "Visibili"), 0),
         Opt("scale", "Dimensione di testi e pulsanti", listOf("Molto piccola", "Piccola", "Normale", "Grande"), 2),
         Opt("view_live", "Diretta: visualizzazione", listOf("Elenco", "Griglia"), 1),
@@ -175,6 +185,7 @@ class MainActivity : Activity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         store = Store(this)
         sc = SCALES[opt("scale").coerceIn(0, SCALES.size - 1)]
+        th = Themes.all[opt("theme").coerceIn(0, Themes.all.size - 1)]
         favKeys = store.favKeys()
         fitMode = opt("fit")
 
@@ -187,7 +198,6 @@ class MainActivity : Activity() {
         subs = SubtitleView(this)
         applyFit()
         Xtream.cacheDir = java.io.File(cacheDir, "api").also { it.mkdirs() }
-        Img.dir = java.io.File(cacheDir, "img").also { it.mkdirs() }
         thread { cleanCaches() }
 
         // Ordine di sovrapposizione: elenco, impostazioni, accesso, VIDEO (unico), sottotitoli, controlli.
@@ -285,27 +295,35 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Pulsante a pillola: colore del tema, si illumina e si ingrandisce un po' con il focus. */
     private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
-        textSize = tsz(20f)
-        setTextColor(Color.WHITE)
+        textSize = tsz(18f)
+        typeface = medium()
+        setTextColor(th.text)
         gravity = Gravity.CENTER
-        setPadding(dp(18), dp(10), dp(18), dp(10))
-        background = btnBg()
+        setPadding(dp(22), dp(10), dp(22), dp(10))
+        background = focusBg(th.surface, th.accent, dp(24).toFloat(), th.accent.withAlpha(0x66))
         isFocusable = true
         isClickable = true
         setOnClickListener { onClick() }
-        setOnFocusChangeListener { v, f -> (v as TextView).setTextColor(if (f) Color.BLACK else Color.WHITE) }
+        setOnFocusChangeListener { v, f ->
+            (v as TextView).setTextColor(if (f) th.onAccent else th.text)
+            v.animate().scaleX(if (f) 1.05f else 1f).scaleY(if (f) 1.05f else 1f).setDuration(120).start()
+        }
     }
 
     private fun field(hint: String, type: Int) = EditText(this).apply {
         this.hint = hint
         inputType = type
-        textSize = tsz(22f)
-        setTextColor(Color.WHITE)
-        setHintTextColor(0xFF64748B.toInt())
-        setBackgroundColor(0xFF1E293B.toInt())
-        setPadding(dp(16), dp(12), dp(16), dp(12))
+        textSize = tsz(20f)
+        setTextColor(th.text)
+        setHintTextColor(th.dim)
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), round(th.surface2, dp(14).toFloat(), th.accent, dp(2)))
+            addState(intArrayOf(), round(th.surface2, dp(14).toFloat()))
+        }
+        setPadding(dp(18), dp(14), dp(18), dp(14))
         setSingleLine()
     }
 
@@ -320,13 +338,13 @@ class MainActivity : Activity() {
         loginView = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setBackgroundColor(0xFF0F172A.toInt())
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(th.bg, th.bg2))
             setPadding(dp(80), dp(30), dp(80), dp(30))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = tsz(34f); setTextColor(Color.WHITE) })
+        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = tsz(36f); typeface = bold(); setTextColor(th.text) })
         left.addView(TextView(this).apply {
-            text = "Inserisci i dati del tuo servizio"; textSize = tsz(18f); setTextColor(0xFF94A3B8.toInt())
+            text = "Inserisci i dati del tuo servizio"; textSize = tsz(18f); setTextColor(th.dim)
             setPadding(0, dp(4), 0, dp(14))
         })
         etServer = field("Indirizzo server o link completo", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -343,10 +361,10 @@ class MainActivity : Activity() {
 
         val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(50), 0, 0, 0) }
         val addr = "http://${localIp()}:8080"
-        right.addView(ImageView(this).apply { setImageBitmap(qr(addr, 360)) }, LinearLayout.LayoutParams(dp(230), dp(230)))
+        right.addView(ImageView(this).apply { setImageBitmap(qr(addr, 360)); background = round(Color.WHITE, dp(18).toFloat()); setPadding(dp(10), dp(10), dp(10), dp(10)) }, LinearLayout.LayoutParams(dp(250), dp(250)))
         right.addView(TextView(this).apply {
             text = "Più comodo dal telefono:\ninquadra il QR (stessa rete Wi-Fi)\ne inserisci link, utente e password.\n\n$addr"
-            textSize = tsz(16f); setTextColor(0xFF38BDF8.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+            textSize = tsz(16f); setTextColor(th.accent); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
         })
         loginView.addView(right, LinearLayout.LayoutParams(-2, -2))
         root.addView(loginView, FrameLayout.LayoutParams(-1, -1))
@@ -356,7 +374,7 @@ class MainActivity : Activity() {
     private fun buildBrowse() {
         browseView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF0F172A.toInt())
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(th.bg, th.bg2))
             setPadding(dp(24), dp(14), dp(24), dp(14))
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -369,8 +387,22 @@ class MainActivity : Activity() {
         bar.addView(button("⚙ Impostazioni") { showSettings() }, LinearLayout.LayoutParams(-2, -2))
         browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
-        title = TextView(this).apply { textSize = tsz(16f); setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(8), 0, dp(6)) }
+        title = TextView(this).apply { textSize = tsz(16f); typeface = medium(); setTextColor(th.accent); setPadding(dp(4), dp(8), 0, dp(6)) }
         browseView.addView(title, LinearLayout.LayoutParams(-1, -2))
+
+        // pannello in alto con locandina grande, titolo e trama dell'elemento selezionato
+        hero = FrameLayout(this).apply { visibility = View.GONE; roundCorners(dp(18).toFloat()); setBackgroundColor(th.surface) }
+        heroImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0.55f }
+        hero.addView(heroImg, FrameLayout.LayoutParams(-1, -1))
+        val heroShade = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(th.bg.withAlpha(0xEE), th.bg.withAlpha(0x00))) }
+        hero.addView(heroShade, FrameLayout.LayoutParams(-1, -1))
+        val heroCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(10), dp(20), dp(10)); gravity = Gravity.CENTER_VERTICAL }
+        heroTitle = TextView(this).apply { textSize = tsz(24f); typeface = bold(); setTextColor(th.text); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
+        heroMeta = TextView(this).apply { textSize = tsz(15f); setTextColor(th.accent); setSingleLine(); setPadding(0, dp(2), 0, dp(4)) }
+        heroPlot = TextView(this).apply { textSize = tsz(14f); setTextColor(th.dim); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END }
+        heroCol.addView(heroTitle); heroCol.addView(heroMeta); heroCol.addView(heroPlot)
+        hero.addView(heroCol, FrameLayout.LayoutParams(-1, -1))
+        browseView.addView(hero, LinearLayout.LayoutParams(-1, dp(120)).apply { setMargins(0, 0, 0, dp(10)) })
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
@@ -381,19 +413,20 @@ class MainActivity : Activity() {
         pFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         pFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (videoPreview && mode == 1) placeVideo() }
         previewBox.addView(pFrame, LinearLayout.LayoutParams(-1, dp(190)))
-        pTitle = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), dp(6), 0, 0) }
-        pEpg = TextView(this).apply { textSize = tsz(14f); setTextColor(0xFFCBD5E1.toInt()); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), 0, 0, 0) }
+        pTitle = TextView(this).apply { textSize = tsz(16f); typeface = medium(); setTextColor(th.text); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), dp(6), 0, 0) }
+        pEpg = TextView(this).apply { textSize = tsz(14f); setTextColor(th.dim); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), 0, 0, 0) }
         previewBox.addView(pTitle)
         previewBox.addView(pEpg)
-        previewBox.addView(TextView(this).apply { text = "OK di nuovo = schermo intero"; textSize = tsz(13f); setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(2), 0, 0) })
+        previewBox.addView(TextView(this).apply { text = "OK di nuovo = schermo intero"; textSize = tsz(13f); setTextColor(th.accent); setPadding(dp(4), dp(2), 0, 0) })
         left.addView(previewBox, LinearLayout.LayoutParams(-1, -2))
-        catList = ListView(this).apply { divider = null; setSelector(ColorDrawable(0x6638BDF8)); isFocusable = true }
+        catList = ListView(this).apply { divider = null; setSelector(round(th.accent.withAlpha(0x55), dp(12).toFloat(), th.accent, dp(2))); isFocusable = true; clipToPadding = false }
         left.addView(catList, LinearLayout.LayoutParams(-1, 0, 1f))
         body.addView(left, LinearLayout.LayoutParams(dp(340), -1).apply { setMargins(0, 0, dp(16), 0) })
 
         itemList = GridView(this).apply {
-            setSelector(ColorDrawable(0xAA38BDF8.toInt()))
+            setSelector(round(th.accent.withAlpha(0x33), dp(14).toFloat(), th.accent, dp(3)))
             isFocusable = true
+            setPadding(dp(6), dp(6), dp(6), dp(6))
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
             horizontalSpacing = dp(8)
             verticalSpacing = dp(8)
@@ -404,6 +437,10 @@ class MainActivity : Activity() {
 
         catList.setOnItemClickListener { _, _, pos, _ -> openCat(cats[pos]) }
         itemList.setOnItemClickListener { _, _, pos, _ -> openItem(pos) }
+        itemList.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { heroSelect(pos) }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
         itemList.setOnItemLongClickListener { _, _, pos, _ ->
             items.getOrNull(pos)?.let { toggleFav(it); (itemList.adapter as? BaseAdapter)?.notifyDataSetChanged() }
             true
@@ -415,7 +452,7 @@ class MainActivity : Activity() {
     // ---------- impostazioni ----------
 
     private fun buildSettings() {
-        settingsView = ScrollView(this).apply { setBackgroundColor(0xFF0F172A.toInt()); visibility = View.GONE; isFillViewport = true }
+        settingsView = ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(th.bg, th.bg2)); visibility = View.GONE; isFillViewport = true }
         root.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
     }
 
@@ -426,8 +463,8 @@ class MainActivity : Activity() {
         loginView.visibility = View.GONE
         settingsView.visibility = View.VISIBLE
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(120), dp(24), dp(120), dp(24)) }
-        col.addView(TextView(this).apply { text = "⚙ Impostazioni"; textSize = tsz(30f); setTextColor(Color.WHITE); setPadding(0, 0, 0, dp(6)) })
-        col.addView(TextView(this).apply { text = "Premi OK su una voce per cambiare valore. Indietro per tornare."; textSize = tsz(15f); setTextColor(0xFF94A3B8.toInt()); setPadding(0, 0, 0, dp(14)) })
+        col.addView(TextView(this).apply { text = "⚙ Impostazioni"; textSize = tsz(30f); typeface = bold(); setTextColor(th.text); setPadding(0, 0, 0, dp(6)) })
+        col.addView(TextView(this).apply { text = "Premi OK su una voce per cambiare valore. Indietro per tornare."; textSize = tsz(15f); setTextColor(th.dim); setPadding(0, 0, 0, dp(14)) })
         val lp = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) }
         var first: View? = null
         for (o in options) {
@@ -452,7 +489,7 @@ class MainActivity : Activity() {
         }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
         col.addView(TextView(this).apply {
             val v = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
-            text = "TV Lista $v"; textSize = tsz(14f); setTextColor(0xFF64748B.toInt()); setPadding(0, dp(14), 0, 0)
+            text = "TV Lista $v"; textSize = tsz(14f); setTextColor(th.dim); setPadding(0, dp(14), 0, 0)
         })
         settingsView.removeAllViews()
         settingsView.addView(col)
@@ -460,7 +497,7 @@ class MainActivity : Activity() {
     }
 
     /** Impostazioni che cambiano l'aspetto dell'interfaccia: si applicano quando chiudi la pagina. */
-    private val needsReload = setOf("adult", "scale", "view_live", "view_vod", "thumb", "ovcolor", "ovalpha", "lang")
+    private val needsReload = setOf("theme", "hero", "adult", "scale", "view_live", "view_vod", "thumb", "ovcolor", "ovalpha", "lang")
     private var settingsDirty = false
 
     private fun closeSettings() {
@@ -480,7 +517,7 @@ class MainActivity : Activity() {
     /** Toglie i file in cache più vecchi di una settimana. */
     private fun cleanCaches() {
         val old = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
-        for (d in listOfNotNull(Xtream.cacheDir, Img.dir)) d.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+        Xtream.cacheDir?.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
     }
 
     // ---------- controlli del player ----------
@@ -586,7 +623,7 @@ class MainActivity : Activity() {
         var pwd = etPass.text.toString()
         Xtream.fromLink(srv)?.let { (s, u, p) -> srv = s; usr = u; pwd = p }
         if (srv.isBlank() || usr.isBlank()) { loginMsg.text = "Servono indirizzo e nome utente"; return }
-        loginMsg.setTextColor(0xFF38BDF8.toInt()); loginMsg.text = "Accesso in corso…"
+        loginMsg.setTextColor(th.accent); loginMsg.text = "Accesso in corso…"
         thread {
             val x = try { Xtream(srv, usr, pwd) } catch (_: Exception) { null }
             val err = if (x == null) "Indirizzo del server non valido" else x.login()
@@ -784,7 +821,7 @@ class MainActivity : Activity() {
         override fun getItemId(p: Int) = p.toLong()
         override fun getView(p: Int, v: View?, parent: ViewGroup): View {
             val t = (v as? TextView) ?: TextView(this@MainActivity).apply {
-                textSize = tsz(18f); setTextColor(Color.WHITE); setPadding(dp(12), dp(10), dp(12), dp(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                textSize = tsz(18f); typeface = medium(); setTextColor(th.text); setPadding(dp(14), dp(11), dp(14), dp(11)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
             }
             t.text = l[p].name
             return t
@@ -808,15 +845,15 @@ class MainActivity : Activity() {
                 tag = "row"
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(50), dp(50)))
+                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER; roundCorners(dp(8).toFloat()) }, LinearLayout.LayoutParams(dp(50), dp(50)))
                 addView(TextView(this@MainActivity).apply {
-                    textSize = tsz(18f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                    textSize = tsz(18f); setTextColor(th.text); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(14), 0, 0, 0)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             }
             (row.getChildAt(1) as TextView).text = label
             val iv = row.getChildAt(0) as ImageView
-            if (it.kind == EP && it.icon.isBlank()) { iv.tag = null; iv.setImageDrawable(null) } else Img.load(it.icon, iv)
+            Images.show(iv, it.icon, th.surface)
             return row
         }
 
@@ -825,9 +862,9 @@ class MainActivity : Activity() {
                 tag = "cell"
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(4), dp(4), dp(4), dp(4))
-                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF1E293B.toInt()) })
+                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(th.surface); roundCorners(dp(12).toFloat()) })
                 addView(TextView(this@MainActivity).apply {
-                    textSize = tsz(14f); setTextColor(Color.WHITE); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+                    textSize = tsz(14f); setTextColor(th.text); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
                     gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, 0)
                 })
             }
@@ -838,8 +875,39 @@ class MainActivity : Activity() {
             iv.layoutParams = LinearLayout.LayoutParams(cw, ih)
             iv.scaleType = if (it.kind == LIVE) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
             (c.getChildAt(1) as TextView).text = label
-            if (it.kind == EP && it.icon.isBlank()) { iv.tag = null; iv.setImageDrawable(null) } else Img.load(it.icon, iv)
+            Images.show(iv, it.icon, th.surface)
             return c
+        }
+    }
+
+    private var heroPending: Runnable? = null
+
+    /** Aggiorna il pannello in alto con locandina, anno/voto e trama dell'elemento selezionato. */
+    private fun heroSelect(pos: Int) {
+        val it = items.getOrNull(pos)
+        if (it == null || opt("hero") == 0 || it.kind == LIVE) { hero.visibility = View.GONE; return }
+        hero.visibility = View.VISIBLE
+        heroTitle.text = it.name
+        heroMeta.text = listOf(it.year, if (it.rating.isNotBlank() && it.rating != "0") "★ ${it.rating}" else "").filter { s -> s.isNotBlank() }.joinToString("   ")
+        heroPlot.text = it.plot
+        val key = "${it.kind}:${it.id}"
+        heroFor = key
+        fun fill(bd: String, plot: String) {
+            if (heroFor != key) return
+            if (plot.isNotBlank()) heroPlot.text = plot
+            Images.show(heroImg, bd.ifBlank { it.backdrop.ifBlank { it.icon } }, th.surface)
+        }
+        fill("", "")
+        heroPending?.let { r -> ui.removeCallbacks(r) }
+        if (it.kind == VOD && it.plot.isBlank()) {
+            val r = Runnable {
+                thread {
+                    val info = infoCache.getOrPut(key) { try { xt?.vodInfo(it.id) } catch (_: Exception) { null } }
+                    if (info != null) ui.post { fill(info.backdrop, info.plot); if (heroMeta.text.isBlank()) heroMeta.text = info.meta }
+                }
+            }
+            heroPending = r
+            ui.postDelayed(r, 450)
         }
     }
 

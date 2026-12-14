@@ -28,7 +28,9 @@ const val TTL = 15L * 60 * 1000
 const val UA = "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 
 class Cat(val id: String, val name: String)
-class Item(val id: String, val name: String, val icon: String, val kind: Int, val ext: String = "")
+class Item(val id: String, val name: String, val icon: String, val kind: Int, val ext: String = "",
+           val plot: String = "", val rating: String = "", val backdrop: String = "", val year: String = "")
+class Info(val plot: String, val meta: String, val backdrop: String)
 
 class Store(ctx: Context) {
     private val p = ctx.getSharedPreferences("tv2", 0)
@@ -186,12 +188,25 @@ class Xtream(server: String, val user: String, val pass: String) {
             if (!adult && o.optString("is_adult") == "1") continue
             when (kind) {
                 LIVE -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), LIVE))
-                VOD -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), VOD, o.optString("container_extension")))
-                else -> out.add(Item(o.optString("series_id"), o.optString("name"), o.optString("cover"), SERIE))
+                VOD -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), VOD, o.optString("container_extension"), rating = o.optString("rating")))
+                else -> out.add(Item(o.optString("series_id"), o.optString("name"), o.optString("cover"), SERIE,
+                    plot = o.optString("plot"), rating = o.optString("rating"),
+                    backdrop = o.optJSONArray("backdrop_path")?.optString(0) ?: "",
+                    year = o.optString("releaseDate").ifBlank { o.optString("release_date") }.take(4)))
             }
         }
         return out
     }
+
+    /** Trama, genere e sfondo di un film (una richiesta in più, solo quando serve). */
+    fun vodInfo(id: String): Info? = try {
+        val i = JSONObject(get("get_vod_info", "&vod_id=$id", ttl = TTL)).optJSONObject("info")
+        if (i == null) null else {
+            val bd = i.optJSONArray("backdrop_path")?.optString(0) ?: ""
+            val year = i.optString("releasedate").ifBlank { i.optString("release_date") }.take(4)
+            Info(i.optString("plot"), listOf(year, i.optString("genre"), i.optString("duration")).filter { it.isNotBlank() }.joinToString(" · "), bd.ifBlank { i.optString("movie_image") })
+        }
+    } catch (_: Exception) { null }
 
     fun episodes(seriesId: String): List<Item> {
         val j = JSONObject(get("get_series_info", "&series_id=$seriesId", ttl = TTL))
@@ -234,50 +249,3 @@ class Xtream(server: String, val user: String, val pass: String) {
         else -> "$base/series/$user/$pass/${i.id}.${i.ext.ifBlank { "mp4" }}"
     }
 }
-
-/** Caricamento semplice delle locandine con cache in memoria. */
-object Img {
-    /** Cartella delle immagini già scaricate (impostata all'avvio). */
-    var dir: java.io.File? = null
-
-    private val cache = LruCache<String, Bitmap>(300)
-    // Le richieste più recenti passano per prime: scorrendo velocemente si caricano quelle che si vedono.
-    private val queue = object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
-        override fun offer(e: Runnable): Boolean = offerFirst(e)
-    }
-    private val pool = java.util.concurrent.ThreadPoolExecutor(6, 6, 30, java.util.concurrent.TimeUnit.SECONDS, queue)
-    private val ui = Handler(Looper.getMainLooper())
-
-    private fun file(url: String) = dir?.let { java.io.File(it, java.security.MessageDigest.getInstance("MD5").digest(url.toByteArray()).joinToString("") { b -> "%02x".format(b) }) }
-
-    fun load(url: String, iv: ImageView) {
-        iv.tag = url
-        iv.setImageDrawable(null)
-        if (!url.startsWith("http")) return
-        cache.get(url)?.let { iv.setImageBitmap(it); return }
-        pool.execute {
-            if (iv.tag != url) return@execute          // la casella è già stata riusata per altro
-            try {
-                val f = file(url)
-                val b: ByteArray = if (f != null && f.exists()) f.readBytes() else {
-                    val c = URL(url).openConnection() as HttpURLConnection
-                    c.connectTimeout = 6000
-                    c.readTimeout = 8000
-                    c.setRequestProperty("User-Agent", UA)
-                    val d = c.inputStream.use { it.readBytes() }
-                    if (d.size > 3_000_000) return@execute
-                    if (f != null) try { f.writeBytes(d) } catch (_: Exception) { }
-                    d
-                }
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(b, 0, b.size, o)
-                var s = 1
-                while (o.outWidth / (s * 2) >= 200) s *= 2
-                val bm = BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s }) ?: return@execute
-                cache.put(url, bm)
-                ui.post { if (iv.tag == url) iv.setImageBitmap(bm) }
-            } catch (_: Exception) { }
-        }
-    }
-}
-
