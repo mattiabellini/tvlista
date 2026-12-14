@@ -106,6 +106,7 @@ class MainActivity : Activity() {
     private lateinit var previewBox: LinearLayout
     private lateinit var pFrame: FrameLayout
     private lateinit var http: DefaultHttpDataSource.Factory
+    private lateinit var meter: androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
     private var videoPreview = false
     private var previewEpg = ""
     private lateinit var pTitle: TextView
@@ -219,7 +220,8 @@ class MainActivity : Activity() {
             .setReadTimeoutMs(20000)
         // Parte con poco buffer per iniziare prima.
         val lc = androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(10000, 40000, 800, 1500).build()
-        player = ExoPlayer.Builder(this).setLoadControl(lc).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        meter = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(this)
+        player = ExoPlayer.Builder(this).setLoadControl(lc).setBandwidthMeter(meter).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         player.setVideoSurfaceView(surface)
         val lang = listOf(null, "it", "en")[opt("lang").coerceIn(0, 2)]
         if (lang != null) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredAudioLanguage(lang).build()
@@ -497,13 +499,13 @@ class MainActivity : Activity() {
 
         val gap = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, dp(6), dp(8), 0) }
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
-        val b30m = ctl("⏪ 30") { seek(-30000) }
-        val b10m = ctl("⏪ 10") { seek(-10000) }
+        val b30m = ctlSeek("⏪ 30", -30000)
+        val b10m = ctlSeek("⏪ 10", -10000)
         btnPlay = ctl("⏸") { togglePause() }
-        val b10p = ctl("10 ⏩") { seek(10000) }
-        val b30p = ctl("30 ⏩") { seek(30000) }
-        val b2m = ctl("−2 min") { seek(-120000) }
-        val b2p = ctl("+2 min") { seek(120000) }
+        val b10p = ctlSeek("10 ⏩", 10000)
+        val b30p = ctlSeek("30 ⏩", 30000)
+        val b2m = ctlSeek("−2 min", -120000)
+        val b2p = ctlSeek("+2 min", 120000)
         seekBtns = listOf(b10m, b10p)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE }
         val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE }
@@ -904,6 +906,7 @@ class MainActivity : Activity() {
         if (idx in playing.indices && playing === l && idx != i) prevIdx = idx
         saveProgress()
         playing = l; idx = i; triedTs = false
+        pendingSeek = -1; ui.removeCallbacks(seekRun)
         val it = l[i]
         previewItem = null
         previewBox.visibility = View.GONE
@@ -980,12 +983,38 @@ class MainActivity : Activity() {
 
     private fun seekable() = player.duration.let { it > 0 && it != C.TIME_UNSET }
 
+    // Salti accumulati: tenendo premuto si sommano i 10 secondi e il vero spostamento
+    // avviene una sola volta, a tasto rilasciato. Così non si inondano le richieste al server.
+    private var pendingSeek = -1L
+    private var held = false
+    private val seekRun = Runnable { if (pendingSeek >= 0) { player.seekTo(pendingSeek); pendingSeek = -1 } }
+
     private fun seek(delta: Long) {
         val d = player.duration
         if (d <= 0 || d == C.TIME_UNSET) return
-        val to = (player.currentPosition + delta).coerceIn(0, d - 1000)
-        player.seekTo(to)
+        val base = if (pendingSeek >= 0) pendingSeek else player.currentPosition
+        pendingSeek = (base + delta).coerceIn(0, d - 1000)
+        ui.removeCallbacks(seekRun)
+        ui.postDelayed(seekRun, 400)
         refreshOverlay()
+    }
+
+    /** Pulsante di salto: tenendo premuto OK continua a saltare. */
+    private fun ctlSeek(text: String, delta: Long) = ctl(text) { if (!held) seek(delta) }.apply {
+        setOnKeyListener { _, k, ev ->
+            if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
+                if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount > 0) { held = true; seek(delta); armHide(); true }
+                else if (ev.action == KeyEvent.ACTION_UP && held) { held = false; true }
+                else false
+            } else false
+        }
+    }
+
+    /** "Rete 3,2 Mbit/s · buffer 8 s": serve a capire se il rallentamento viene dalla connessione. */
+    private fun netInfo(): String {
+        val mbit = meter.bitrateEstimate / 1_000_000.0
+        val buf = player.totalBufferedDuration / 1000
+        return "rete %.1f Mbit/s · buffer %d s".format(Locale.ITALY, mbit, buf)
     }
 
     // ---------- controlli sullo schermo ----------
@@ -1042,11 +1071,11 @@ class MainActivity : Activity() {
         if (showSeek) {
             if (!live) ovEpg.visibility = View.GONE
             val d = player.duration
-            val pos = player.currentPosition
+            val pos = if (pendingSeek >= 0) pendingSeek else player.currentPosition
             if (d > 0 && d != C.TIME_UNSET) {
                 ovBar.pos = (pos.toFloat() / d).coerceIn(0f, 1f)
                 ovBar.buf = (player.bufferedPosition.toFloat() / d).coerceIn(0f, 1f)
-                ovTime.text = "${fmt(pos)} / ${fmt(d)}   (−${fmt((d - pos).coerceAtLeast(0))})"
+                ovTime.text = "${fmt(pos)} / ${fmt(d)}   (−${fmt((d - pos).coerceAtLeast(0))})   ·   ${netInfo()}"
             } else ovTime.text = ""
             ovBar.invalidate()
         }
@@ -1055,6 +1084,7 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (mode == 2) {
+                if (wait.visibility == View.VISIBLE) wait.text = "⏳ Carico…  ${netInfo()}"
                 if (overlay.visibility == View.VISIBLE) refreshOverlay()
                 if (++tick % 20 == 0) saveProgress()
             }
@@ -1144,8 +1174,8 @@ class MainActivity : Activity() {
                     KeyEvent.KEYCODE_BACK -> { if (overlay.visibility == View.VISIBLE) hideOverlay() else stopPlayback(); true }
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> { if (live) step(-1) else showOverlay(true); true }
                     KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (live) step(1) else showOverlay(true); true }
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { if (!live || seekable()) { seek(if (e.repeatCount > 5) -60000 else -10000); showOverlay(false) } else showOverlay(true); true }
-                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (!live || seekable()) { seek(if (e.repeatCount > 5) 60000 else 10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { if (!live || seekable()) { seek(-10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (!live || seekable()) { seek(10000); showOverlay(false) } else showOverlay(true); true }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> { showOverlay(true); true }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePause(); showOverlay(false); true }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); true }
