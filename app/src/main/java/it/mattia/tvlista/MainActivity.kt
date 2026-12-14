@@ -432,12 +432,14 @@ class MainActivity : Activity() {
         var first: View? = null
         for (o in options) {
             val cur = store.int(o.key, o.def).coerceIn(0, o.values.size - 1)
+            val holder = arrayOfNulls<TextView>(1)
             val b = button("${o.label}:  ${o.values[cur]}") {
-                store.setInt(o.key, (store.int(o.key, o.def) + 1) % o.values.size)
-                // ricarica l'interfaccia per applicare dimensioni, adulti ecc.
-                keepXt = xt; reopenSettings = true
-                recreate()
+                val nv = (store.int(o.key, o.def) + 1) % o.values.size
+                store.setInt(o.key, nv)
+                holder[0]?.text = "${o.label}:  ${o.values[nv]}"    // aggiorna solo questa riga, senza ricaricare
+                if (o.key in needsReload) settingsDirty = true
             }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+            holder[0] = b
             col.addView(b, lp)
             if (first == null) first = b
         }
@@ -457,7 +459,17 @@ class MainActivity : Activity() {
         first?.requestFocus()
     }
 
+    /** Impostazioni che cambiano l'aspetto dell'interfaccia: si applicano quando chiudi la pagina. */
+    private val needsReload = setOf("adult", "scale", "view_live", "view_vod", "thumb", "ovcolor", "ovalpha", "lang")
+    private var settingsDirty = false
+
     private fun closeSettings() {
+        if (settingsDirty) {
+            settingsDirty = false
+            keepXt = xt
+            recreate()
+            return
+        }
         settingsView.visibility = View.GONE
         mode = 1
         browseView.visibility = View.VISIBLE
