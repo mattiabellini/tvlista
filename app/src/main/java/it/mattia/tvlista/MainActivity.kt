@@ -104,8 +104,10 @@ class MainActivity : Activity() {
 
     // anteprima in piccolo
     private lateinit var previewBox: LinearLayout
-    private lateinit var pSurface: SurfaceView
-    private lateinit var pAspect: AspectRatioFrameLayout
+    private lateinit var pFrame: FrameLayout
+    private lateinit var http: DefaultHttpDataSource.Factory
+    private var videoPreview = false
+    private var previewEpg = ""
     private lateinit var pTitle: TextView
     private lateinit var pEpg: TextView
     private var previewItem: Item? = null
@@ -179,14 +181,19 @@ class MainActivity : Activity() {
         surface = SurfaceView(this)
         aspect = AspectRatioFrameLayout(this)
         aspect.addView(surface, FrameLayout.LayoutParams(-1, -1))
-        root.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         subs = SubtitleView(this)
-        root.addView(subs, FrameLayout.LayoutParams(-1, -1))
         applyFit()
+        Xtream.cacheDir = java.io.File(cacheDir, "api").also { it.mkdirs() }
+        Img.dir = java.io.File(cacheDir, "img").also { it.mkdirs() }
+        thread { cleanCaches() }
 
+        // Ordine di sovrapposizione: elenco, impostazioni, accesso, VIDEO (unico), sottotitoli, controlli.
         buildBrowse()
         buildSettings()
         buildLogin()
+        root.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        aspect.visibility = View.GONE
+        root.addView(subs, FrameLayout.LayoutParams(-1, -1))
         buildOverlay()
 
         toast = TextView(this).apply {
@@ -203,18 +210,24 @@ class MainActivity : Activity() {
         root.addView(wait, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         setContentView(root)
 
-        val http = DefaultHttpDataSource.Factory()
+        http = DefaultHttpDataSource.Factory()
             .setUserAgent(UA)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15000)
-            .setReadTimeoutMs(25000)
-        player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
-        player.setVideoSurfaceView(pSurface)
+            .setConnectTimeoutMs(10000)
+            .setReadTimeoutMs(20000)
+        // Parte con poco buffer per iniziare prima.
+        val lc = androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(10000, 40000, 800, 1500).build()
+        player = ExoPlayer.Builder(this).setLoadControl(lc).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        player.setVideoSurfaceView(surface)
         val lang = listOf(null, "it", "en")[opt("lang").coerceIn(0, 2)]
         if (lang != null) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredAudioLanguage(lang).build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (mode == 2) wait.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                if (mode == 1 && previewItem != null) {
+                    if (state == Player.STATE_BUFFERING) pEpg.text = "⏳ Carico…"
+                    else if (state == Player.STATE_READY) pEpg.text = previewEpg
+                }
                 if (state == Player.STATE_ENDED && mode == 2) {
                     playing.getOrNull(idx)?.let { store.setPos(it, 0) }
                     if (playing.getOrNull(idx)?.kind == EP && idx + 1 < playing.size) play(playing, idx + 1)
@@ -223,10 +236,10 @@ class MainActivity : Activity() {
             override fun onVideoSizeChanged(v: VideoSize) {
                 if (v.height > 0) {
                     val r = v.width * v.pixelWidthHeightRatio / v.height
-                    aspect.setAspectRatio(r); pAspect.setAspectRatio(r)
+                    aspect.setAspectRatio(r)
                 }
             }
-            override fun onCues(cueGroup: CueGroup) { subs.setCues(cueGroup.cues) }
+            override fun onCues(cueGroup: CueGroup) { subs.setCues(if (mode == 2) cueGroup.cues else emptyList()) }
             override fun onPlayerError(error: PlaybackException) {
                 val cur = playing.getOrNull(idx)
                 if (cur != null && cur.kind == LIVE && !triedTs) {
@@ -234,6 +247,7 @@ class MainActivity : Activity() {
                     startUrl(xt!!.url(cur, "ts"))
                 } else {
                     wait.visibility = View.GONE
+                    if (mode == 1 && previewItem != null) pEpg.text = "Non disponibile, riprova"
                     flash("Non disponibile")
                 }
             }
@@ -359,11 +373,9 @@ class MainActivity : Activity() {
         // colonna sinistra: anteprima (quando c'è) sopra le categorie
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         previewBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(0, 0, 0, dp(8)) }
-        pSurface = SurfaceView(this)
-        pAspect = AspectRatioFrameLayout(this)
-        pAspect.addView(pSurface, FrameLayout.LayoutParams(-1, -1))
-        val pFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        pFrame.addView(pAspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        // Segnaposto nero: il video vero (unico) viene posizionato sopra di lui.
+        pFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        pFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (videoPreview && mode == 1) placeVideo() }
         previewBox.addView(pFrame, LinearLayout.LayoutParams(-1, dp(190)))
         pTitle = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), dp(6), 0, 0) }
         pEpg = TextView(this).apply { textSize = tsz(14f); setTextColor(0xFFCBD5E1.toInt()); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), 0, 0, 0) }
@@ -405,6 +417,7 @@ class MainActivity : Activity() {
 
     private fun showSettings() {
         mode = 3
+        aspect.visibility = View.GONE
         browseView.visibility = View.GONE
         loginView.visibility = View.GONE
         settingsView.visibility = View.VISIBLE
@@ -444,7 +457,14 @@ class MainActivity : Activity() {
         settingsView.visibility = View.GONE
         mode = 1
         browseView.visibility = View.VISIBLE
+        if (previewItem != null) showVideo(true)
         itemList.requestFocus()
+    }
+
+    /** Toglie i file in cache più vecchi di una settimana. */
+    private fun cleanCaches() {
+        val old = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        for (d in listOfNotNull(Xtream.cacheDir, Img.dir)) d.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
     }
 
     // ---------- controlli del player ----------
@@ -532,6 +552,8 @@ class MainActivity : Activity() {
 
     private fun showLogin(msg: String) {
         mode = 0
+        hideVideo()
+        previewBox.visibility = View.GONE
         browseView.visibility = View.GONE
         settingsView.visibility = View.GONE
         loginView.visibility = View.VISIBLE
@@ -558,6 +580,8 @@ class MainActivity : Activity() {
                     store.server = x.base; store.user = usr; store.pass = pwd
                     catCache.clear(); allCache.clear()
                     showBrowse(true)
+                    // Prepara in anticipo le categorie, così le schede si aprono subito.
+                    thread { try { x.cats(VOD); x.cats(SERIE); x.cats(LIVE) } catch (_: Exception) { } }
                 }
             }
         }
@@ -803,10 +827,36 @@ class MainActivity : Activity() {
     // ---------- riproduzione ----------
 
     private fun startUrl(url: String, startMs: Long = 0L) {
-        player.setMediaItem(MediaItem.fromUri(url), startMs)
+        if (url.contains(".m3u8")) {
+            // Per le dirette: avvio più rapido senza scaricare prima tutti i segmenti.
+            val src = androidx.media3.exoplayer.hls.HlsMediaSource.Factory(http).setAllowChunklessPreparation(true).createMediaSource(MediaItem.fromUri(url))
+            player.setMediaSource(src, startMs)
+        } else player.setMediaItem(MediaItem.fromUri(url), startMs)
         player.prepare()
         player.playWhenReady = true
     }
+
+    /** Un solo video: piccolo sopra il segnaposto dell'anteprima, oppure a schermo intero. */
+    private fun placeVideo() {
+        if (pFrame.width <= 0 || pFrame.height <= 0) return
+        val a = IntArray(2); val r = IntArray(2)
+        pFrame.getLocationInWindow(a); root.getLocationInWindow(r)
+        aspect.layoutParams = FrameLayout.LayoutParams(pFrame.width, pFrame.height, Gravity.TOP or Gravity.START).apply {
+            leftMargin = a[0] - r[0]; topMargin = a[1] - r[1]
+        }
+        aspect.visibility = View.VISIBLE
+    }
+
+    private fun showVideo(preview: Boolean) {
+        videoPreview = preview
+        if (preview) { aspect.visibility = View.GONE; placeVideo() }
+        else {
+            aspect.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+            aspect.visibility = View.VISIBLE
+        }
+    }
+
+    private fun hideVideo() { videoPreview = false; aspect.visibility = View.GONE }
 
     /** Anteprima in piccolo nella pagina di scelta. */
     private fun startPreview(l: List<Item>, i: Int) {
@@ -815,28 +865,29 @@ class MainActivity : Activity() {
         playing = l; idx = i; triedTs = false
         previewItem = it
         subs.setCues(emptyList())
-        player.setVideoSurfaceView(pSurface)
         player.playbackParameters = PlaybackParameters(1f)
         previewBox.visibility = View.VISIBLE
-        pTitle.text = it.name; pEpg.text = ""
+        showVideo(true)
+        pTitle.text = it.name; pEpg.text = "⏳ Carico…"; previewEpg = ""
         epgText = emptyList(); epgAt = 0
         startUrl(x.url(it))
         thread {
             val e = x.epg(it.id)
-            ui.post { if (previewItem === it && e.isNotEmpty()) pEpg.text = e[0] }
+            ui.post { if (previewItem === it) { previewEpg = e.firstOrNull() ?: ""; if (player.playbackState == Player.STATE_READY) pEpg.text = previewEpg } }
         }
     }
 
     private fun stopPreview() {
         previewItem = null
         player.stop()
+        hideVideo()
         previewBox.visibility = View.GONE
     }
 
     private fun goFullscreen() {
         mode = 2
         browseView.visibility = View.GONE
-        player.setVideoSurfaceView(surface)
+        showVideo(false)
         player.playbackParameters = PlaybackParameters(speeds[speedIdx])
         root.requestFocus()
         showOverlay(false)
@@ -855,7 +906,7 @@ class MainActivity : Activity() {
         browseView.visibility = View.GONE
         root.requestFocus()
         subs.setCues(emptyList())
-        player.setVideoSurfaceView(surface)
+        showVideo(false)
         player.playbackParameters = PlaybackParameters(speeds[speedIdx])
         wait.text = "⏳ Carico…"; wait.visibility = View.VISIBLE
         var start = 0L
@@ -897,12 +948,14 @@ class MainActivity : Activity() {
         if (cur != null && cur.kind == LIVE && opt("preview") == 1) {
             // torna all'anteprima in piccolo
             previewItem = cur
-            player.setVideoSurfaceView(pSurface)
+            player.playbackParameters = PlaybackParameters(1f)
             previewBox.visibility = View.VISIBLE
+            showVideo(true)
             pTitle.text = cur.name
         } else {
             player.stop()
             previewItem = null
+            hideVideo()
             previewBox.visibility = View.GONE
         }
         (itemList.adapter as? BaseAdapter)?.notifyDataSetChanged()
