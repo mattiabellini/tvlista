@@ -98,6 +98,8 @@ class MainActivity : Activity() {
     private lateinit var loginMsg: TextView
     private lateinit var tabViews: List<TextView>
     private lateinit var catList: ListView
+    private lateinit var chipRow: LinearLayout
+    private lateinit var chipScroll: android.widget.HorizontalScrollView
     private lateinit var itemList: GridView
     private lateinit var title: TextView
     private lateinit var web: Web
@@ -383,6 +385,8 @@ class MainActivity : Activity() {
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val names = listOf("📺 Diretta" to LIVE, "🎬 Film" to VOD, "📚 Serie" to SERIE)
+        bar.addView(TextView(this).apply { text = "TV"; textSize = tsz(26f); typeface = bold(); setTextColor(th.accent); setPadding(0, 0, dp(2), 0) })
+        bar.addView(TextView(this).apply { text = "Lista"; textSize = tsz(26f); typeface = light(); setTextColor(th.text); setPadding(0, 0, dp(26), 0) })
         tabViews = names.map { (n, t) -> button(n) { selectTab(t) } }
         val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) }
         tabViews.forEach { bar.addView(it, m) }
@@ -415,7 +419,7 @@ class MainActivity : Activity() {
 
         // pannello in alto con locandina grande, titolo e trama dell'elemento selezionato
         hero = FrameLayout(this).apply { visibility = View.GONE; roundCorners(dp(18).toFloat()); setBackgroundColor(th.surface) }
-        heroImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0.55f }
+        heroImg = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; alpha = 0.8f }
         hero.addView(heroImg, FrameLayout.LayoutParams(-1, -1))
         val heroShade = View(this).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(th.bg.withAlpha(0xEE), th.bg.withAlpha(0x00))) }
         hero.addView(heroShade, FrameLayout.LayoutParams(-1, -1))
@@ -425,7 +429,11 @@ class MainActivity : Activity() {
         heroPlot = TextView(this).apply { textSize = tsz(14f); setTextColor(th.dim); maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END }
         heroCol.addView(heroTitle); heroCol.addView(heroMeta); heroCol.addView(heroPlot)
         hero.addView(heroCol, FrameLayout.LayoutParams(-1, -1))
-        browseView.addView(hero, LinearLayout.LayoutParams(-1, dp(120)).apply { setMargins(0, 0, 0, dp(10)) })
+        browseView.addView(hero, LinearLayout.LayoutParams(-1, dp(150)).apply { setMargins(0, 0, 0, dp(10)) })
+
+        chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(4), dp(4), dp(4), dp(8)) }
+        chipScroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; clipToPadding = false; addView(chipRow) }
+        browseView.addView(chipScroll, LinearLayout.LayoutParams(-1, -2))
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
@@ -435,16 +443,16 @@ class MainActivity : Activity() {
         // Segnaposto nero: il video vero (unico) viene posizionato sopra di lui.
         pFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         pFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (videoPreview && mode == 1) placeVideo() }
-        previewBox.addView(pFrame, LinearLayout.LayoutParams(-1, dp(190)))
+        previewBox.addView(pFrame, LinearLayout.LayoutParams(dp(340), dp(190)))
         pTitle = TextView(this).apply { textSize = tsz(16f); typeface = medium(); setTextColor(th.text); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), dp(6), 0, 0) }
         pEpg = TextView(this).apply { textSize = tsz(14f); setTextColor(th.dim); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), 0, 0, 0) }
         previewBox.addView(pTitle)
         previewBox.addView(pEpg)
         previewBox.addView(TextView(this).apply { text = "OK di nuovo = schermo intero"; textSize = tsz(13f); setTextColor(th.accent); setPadding(dp(4), dp(2), 0, 0) })
-        left.addView(previewBox, LinearLayout.LayoutParams(-1, -2))
-        catList = ListView(this).apply { divider = null; setSelector(round(th.accent.withAlpha(0x55), dp(12).toFloat(), th.accent, dp(2))); isFocusable = true; clipToPadding = false }
-        left.addView(catList, LinearLayout.LayoutParams(-1, 0, 1f))
-        body.addView(left, LinearLayout.LayoutParams(dp(340), -1).apply { setMargins(0, 0, dp(16), 0) })
+        left.addView(previewBox, LinearLayout.LayoutParams(-2, -2))
+        catList = ListView(this).apply { divider = null; setSelector(round(th.accent.withAlpha(0x55), dp(12).toFloat(), th.accent, dp(2))); isFocusable = false; visibility = View.GONE }
+        left.addView(catList, LinearLayout.LayoutParams(0, 0))
+        body.addView(left, LinearLayout.LayoutParams(-2, -1).apply { setMargins(0, 0, dp(16), 0) })
 
         itemList = GridView(this).apply {
             setSelector(round(th.accent.withAlpha(0x33), dp(14).toFloat(), th.accent, dp(3)))
@@ -745,10 +753,31 @@ class MainActivity : Activity() {
     private fun showCats(c: List<Cat>) {
         cats = listOf(Cat("__fav", "⭐ Preferiti")) + c
         catList.adapter = CatAdapter(cats)
+        chipRow.removeAllViews()
+        var firstChip: View? = null
+        cats.forEach { cat ->
+            val chip = TextView(this).apply {
+                text = cat.name; textSize = tsz(16f); typeface = medium(); setSingleLine(); maxWidth = dp(260)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(th.dim); setPadding(dp(18), dp(8), dp(18), dp(8))
+                background = focusBg(th.surface.withAlpha(0x99), th.accent, dp(20).toFloat(), th.accent.withAlpha(0x66))
+                isFocusable = true; isClickable = true
+                setOnClickListener {
+                    for (i in 0 until chipRow.childCount) chipRow.getChildAt(i).isSelected = false
+                    isSelected = true
+                    openCat(cat)
+                }
+                setOnFocusChangeListener { v, f ->
+                    (v as TextView).setTextColor(if (f) th.onAccent else if (v.isSelected) th.text else th.dim)
+                    v.animate().scaleX(if (f) 1.06f else 1f).scaleY(if (f) 1.06f else 1f).setDuration(120).start()
+                }
+            }
+            if (firstChip == null) firstChip = chip
+            chipRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(8), 0) })
+        }
         title.text = "Scegli una categoria  ·  ${c.size}"
-        catList.requestFocus()
+        firstChip?.requestFocus()
     }
-
     private fun openCat(c: Cat) {
         val x = xt ?: return
         backItems = null
@@ -834,7 +863,7 @@ class MainActivity : Activity() {
                     if (seq != searchSeq) return@thread
                 }
                 ui.post { if (seq == searchSeq) showItems(res, "Risultati per “$q”", false) }
-            } catch (_: Exception) { ui.post { if (seq == searchSeq) title.text = "Ricerca non riuscita" } }
+            } catch (_: Throwable) { ui.post { if (seq == searchSeq) title.text = "Ricerca non riuscita" } }
         }
     }
 

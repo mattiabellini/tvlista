@@ -181,23 +181,40 @@ class Xtream(server: String, val user: String, val pass: String) {
 
     fun items(kind: Int, cat: String?): List<Item> {
         val act = when (kind) { LIVE -> "get_live_streams"; VOD -> "get_vod_streams"; else -> "get_series" }
-        val a = JSONArray(get(act, if (cat != null) "&category_id=$cat" else "", ttl = TTL))
-        val out = ArrayList<Item>(a.length())
-        for (i in 0 until a.length()) {
-            val o = a.getJSONObject(i)
-            if (!adult && o.optString("is_adult") == "1") continue
-            when (kind) {
-                LIVE -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), LIVE))
-                VOD -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), VOD, o.optString("container_extension"), rating = o.optString("rating")))
-                else -> out.add(Item(o.optString("series_id"), o.optString("name"), o.optString("cover"), SERIE,
-                    plot = o.optString("plot"), rating = o.optString("rating"),
-                    backdrop = o.optJSONArray("backdrop_path")?.optString(0) ?: "",
-                    year = o.optString("releaseDate").ifBlank { o.optString("release_date") }.take(4)))
+        val out = ArrayList<Item>()
+        val want = setOf("stream_id", "series_id", "name", "stream_icon", "cover", "container_extension", "rating", "plot", "releaseDate", "release_date", "is_adult")
+        // Lettura a flusso: gli elenchi interi possono pesare decine di MB e non vanno caricati tutti in memoria.
+        android.util.JsonReader(java.io.StringReader(get(act, if (cat != null) "&category_id=$cat" else "", ttl = TTL))).use { r ->
+            r.beginArray()
+            while (r.hasNext()) {
+                val m = HashMap<String, String>()
+                var bd = ""
+                r.beginObject()
+                while (r.hasNext()) {
+                    val k = r.nextName()
+                    if (k == "backdrop_path" && r.peek() == android.util.JsonToken.BEGIN_ARRAY) {
+                        r.beginArray(); var first = true
+                        while (r.hasNext()) { if (first && r.peek() == android.util.JsonToken.STRING) bd = r.nextString() else r.skipValue(); first = false }
+                        r.endArray()
+                    } else if (k in want && r.peek() != android.util.JsonToken.BEGIN_ARRAY && r.peek() != android.util.JsonToken.BEGIN_OBJECT) {
+                        if (r.peek() == android.util.JsonToken.NULL) { r.nextNull() } else m[k] = r.nextString()
+                    } else r.skipValue()
+                }
+                r.endObject()
+                if (!adult && m["is_adult"] == "1") continue
+                fun s(k: String) = m[k] ?: ""
+                when (kind) {
+                    LIVE -> out.add(Item(s("stream_id"), s("name"), s("stream_icon"), LIVE))
+                    VOD -> out.add(Item(s("stream_id"), s("name"), s("stream_icon"), VOD, s("container_extension"), rating = s("rating")))
+                    else -> out.add(Item(s("series_id"), s("name"), s("cover"), SERIE,
+                        plot = s("plot"), rating = s("rating"), backdrop = bd,
+                        year = s("releaseDate").ifBlank { s("release_date") }.take(4)))
+                }
             }
+            r.endArray()
         }
         return out
     }
-
     /** Trama, genere e sfondo di un film (una richiesta in più, solo quando serve). */
     fun vodInfo(id: String): Info? = try {
         val i = JSONObject(get("get_vod_info", "&vod_id=$id", ttl = TTL)).optJSONObject("info")
