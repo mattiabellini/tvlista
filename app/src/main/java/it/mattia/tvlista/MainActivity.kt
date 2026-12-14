@@ -152,7 +152,7 @@ class MainActivity : Activity() {
     private val options = listOf(
         Opt("adult", "Contenuti per adulti", listOf("Nascosti", "Visibili"), 0),
         Opt("scale", "Dimensione di testi e pulsanti", listOf("Molto piccola", "Piccola", "Normale", "Grande"), 2),
-        Opt("view_live", "Diretta: visualizzazione", listOf("Elenco", "Griglia"), 0),
+        Opt("view_live", "Diretta: visualizzazione", listOf("Elenco", "Griglia"), 1),
         Opt("view_vod", "Film e serie: visualizzazione", listOf("Elenco", "Griglia"), 1),
         Opt("thumb", "Dimensione delle anteprime in griglia", listOf("Piccole", "Medie", "Grandi"), 1),
         Opt("preview", "Anteprima video dei canali (un clic = piccola, due = schermo intero)", listOf("No", "Sì"), 1),
@@ -837,6 +837,7 @@ class MainActivity : Activity() {
         mode = 2
         browseView.visibility = View.GONE
         player.setVideoSurfaceView(surface)
+        player.playbackParameters = PlaybackParameters(speeds[speedIdx])
         root.requestFocus()
         showOverlay(false)
     }
@@ -855,7 +856,7 @@ class MainActivity : Activity() {
         root.requestFocus()
         subs.setCues(emptyList())
         player.setVideoSurfaceView(surface)
-        player.playbackParameters = PlaybackParameters(if (it.kind == LIVE) 1f else speeds[speedIdx])
+        player.playbackParameters = PlaybackParameters(speeds[speedIdx])
         wait.text = "⏳ Carico…"; wait.visibility = View.VISIBLE
         var start = 0L
         if (it.kind != LIVE) {
@@ -919,6 +920,8 @@ class MainActivity : Activity() {
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     }
 
+    private fun seekable() = player.duration.let { it > 0 && it != C.TIME_UNSET }
+
     private fun seek(delta: Long) {
         val d = player.duration
         if (d <= 0 || d == C.TIME_UNSET) return
@@ -954,10 +957,14 @@ class MainActivity : Activity() {
         val live = cur.kind == LIVE
         ovTitle.text = cur.name
         btnPlay.text = if (player.playWhenReady) "⏸" else "▶"
-        (seekBtns + extraSeek).forEach { it.visibility = if (live) View.GONE else View.VISIBLE }
-        btnSpeed.visibility = if (live) View.GONE else View.VISIBLE
-        ovBar.visibility = if (live) View.GONE else View.VISIBLE
-        ovTime.visibility = if (live) View.GONE else View.VISIBLE
+        // Sulle dirette i salti e la barra compaiono se il flusso permette di tornare indietro.
+        val dur = player.duration
+        val seekable = dur > 0 && dur != C.TIME_UNSET
+        val showSeek = if (live) seekable else true
+        (seekBtns + extraSeek).forEach { it.visibility = if (showSeek) View.VISIBLE else View.GONE }
+        btnSpeed.visibility = View.VISIBLE
+        ovBar.visibility = if (showSeek) View.VISIBLE else View.GONE
+        ovTime.visibility = if (showSeek) View.VISIBLE else View.GONE
         btnFav.text = if (isFav(cur)) "★ Preferito" else "☆ Preferito"
         btnFav.visibility = if (cur.kind == EP) View.GONE else View.VISIBLE
         btnSpeed.text = "⚡ " + (if (speeds[speedIdx] % 1f == 0f) speeds[speedIdx].toInt().toString() else speeds[speedIdx].toString()) + "×"
@@ -973,8 +980,9 @@ class MainActivity : Activity() {
                     ui.post { if (playing.getOrNull(idx) === cur) { epgText = e; ovEpg.visibility = if (e.isEmpty()) View.GONE else View.VISIBLE; ovEpg.text = e.joinToString("\n") } }
                 }
             }
-        } else {
-            ovEpg.visibility = View.GONE
+        }
+        if (showSeek) {
+            if (!live) ovEpg.visibility = View.GONE
             val d = player.duration
             val pos = player.currentPosition
             if (d > 0 && d != C.TIME_UNSET) {
@@ -1078,8 +1086,8 @@ class MainActivity : Activity() {
                     KeyEvent.KEYCODE_BACK -> { if (overlay.visibility == View.VISIBLE) hideOverlay() else stopPlayback(); true }
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> { if (live) step(-1) else showOverlay(true); true }
                     KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (live) step(1) else showOverlay(true); true }
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { if (!live) { seek(if (e.repeatCount > 5) -60000 else -10000); showOverlay(false) } else showOverlay(true); true }
-                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (!live) { seek(if (e.repeatCount > 5) 60000 else 10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { if (!live || seekable()) { seek(if (e.repeatCount > 5) -60000 else -10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (!live || seekable()) { seek(if (e.repeatCount > 5) 60000 else 10000); showOverlay(false) } else showOverlay(true); true }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> { showOverlay(true); true }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePause(); showOverlay(false); true }
                     KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); true }
