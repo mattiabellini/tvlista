@@ -11,8 +11,8 @@ android {
         applicationId = "it.mattia.tvlista"
         minSdk = 21
         targetSdk = 34
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
     }
 
     // La firma usa la chiave locale se TVLISTA_KEYDIR punta alla cartella che la contiene.
@@ -55,6 +55,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.core:core:1.12.0")
 }
+
 
 
 

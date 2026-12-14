@@ -1,4 +1,4 @@
-﻿package it.mattia.tvlista
+package it.mattia.tvlista
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -42,6 +42,10 @@ class Store(ctx: Context) {
         get() = p.getString("pass", "") ?: ""
         set(v) { p.edit().putString("pass", v).apply() }
 
+    // ----- impostazioni -----
+    fun int(key: String, def: Int): Int = p.getInt("s_$key", def)
+    fun setInt(key: String, v: Int) = p.edit().putInt("s_$key", v).apply()
+
     /** Accesso cancellato, preferiti e posizioni di visione restano. */
     fun clear() = p.edit().remove("server").remove("user").remove("pass").apply()
 
@@ -65,7 +69,7 @@ class Store(ctx: Context) {
 
     fun favKeys(): Set<String> = (0..2).flatMap { k -> favSet(k).map { "$k:${it.substringBefore(sep)}" } }.toSet()
 
-    /** true se ora Ã¨ tra i preferiti. */
+    /** true se ora è tra i preferiti. */
     fun toggleFav(i: Item): Boolean {
         val set = favSet(i.kind)
         val old = set.firstOrNull { it.substringBefore(sep) == i.id }
@@ -123,7 +127,10 @@ class Xtream(server: String, val user: String, val pass: String) {
         }
     } catch (e: Exception) { "Server non raggiungibile: controlla indirizzo e rete" }
 
-    private fun hidden(name: String) = Regex("xxx|adult|18\\+|porn", RegexOption.IGNORE_CASE).containsMatchIn(name)
+    /** Se false (predefinito) le categorie e i contenuti per adulti vengono nascosti. */
+    var adult = false
+
+    private fun hidden(name: String) = !adult && Regex("xxx|adult|18\\+|porn", RegexOption.IGNORE_CASE).containsMatchIn(name)
 
     fun cats(kind: Int): List<Cat> {
         val a = JSONArray(get(when (kind) { LIVE -> "get_live_categories"; VOD -> "get_vod_categories"; else -> "get_series_categories" }))
@@ -142,7 +149,7 @@ class Xtream(server: String, val user: String, val pass: String) {
         val out = ArrayList<Item>(a.length())
         for (i in 0 until a.length()) {
             val o = a.getJSONObject(i)
-            if (o.optString("is_adult") == "1") continue
+            if (!adult && o.optString("is_adult") == "1") continue
             when (kind) {
                 LIVE -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), LIVE))
                 VOD -> out.add(Item(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), VOD, o.optString("container_extension")))
@@ -168,12 +175,12 @@ class Xtream(server: String, val user: String, val pass: String) {
             val info = e.optJSONObject("info")
             val s = e.optString("season").ifBlank { "1" }
             val n = e.optString("episode_num")
-            out.add(Item(e.optString("id"), "S${s}E$n Â· ${e.optString("title")}", info?.optString("movie_image") ?: "", EP, e.optString("container_extension")))
+            out.add(Item(e.optString("id"), "S${s}E$n · ${e.optString("title")}", info?.optString("movie_image") ?: "", EP, e.optString("container_extension")))
         }
         return out
     }
 
-    /** Programma in onda e prossimo: due righe di testo, vuote se la guida non c'Ã¨. */
+    /** Programma in onda e prossimo: due righe di testo, vuote se la guida non c'è. */
     fun epg(streamId: String): List<String> = try {
         val a = JSONObject(get("get_short_epg", "&stream_id=$streamId&limit=2")).optJSONArray("epg_listings") ?: JSONArray()
         val hm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ITALY)
@@ -182,7 +189,7 @@ class Xtream(server: String, val user: String, val pass: String) {
             val t = String(android.util.Base64.decode(o.optString("title"), android.util.Base64.DEFAULT), Charsets.UTF_8)
             val s = o.optString("start_timestamp").toLongOrNull()
             val e = o.optString("stop_timestamp").toLongOrNull()
-            val range = if (s != null && e != null) "  ${hm.format(java.util.Date(s * 1000))}â€“${hm.format(java.util.Date(e * 1000))}" else ""
+            val range = if (s != null && e != null) "  ${hm.format(java.util.Date(s * 1000))}–${hm.format(java.util.Date(e * 1000))}" else ""
             (if (i == 0) "Ora: " else "Poi: ") + t + range
         }
     } catch (_: Exception) { emptyList() }

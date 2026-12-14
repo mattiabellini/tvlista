@@ -7,10 +7,14 @@ import java.net.URLDecoder
 import kotlin.concurrent.thread
 
 /** Piccola pagina web sulla TV: dal telefono si scrivono server, utente e password senza usare il telecomando. */
-class Web(private val store: Store, private val onLogin: (String, String, String) -> Unit) {
+class Web(private val store: Store, var onLogin: (String, String, String) -> Unit) {
     val port = 8080
 
+    private var started = false
+
     fun start() {
+        if (started) return
+        started = true
         thread(isDaemon = true) {
             try {
                 val ss = ServerSocket(port)
@@ -87,3 +91,4 @@ button{background:#38bdf8;color:#0f172a;border:0;border-radius:10px;padding:14px
 <label>Password</label><input name="pass" type="password" value="">
 <button>Accedi</button></form></body></html>"""
 }
+

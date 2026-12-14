@@ -24,9 +24,11 @@ import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -65,8 +67,19 @@ class Bar(ctx: Context) : View(ctx) {
     }
 }
 
+/** Una impostazione che si cambia premendo OK: passa al valore successivo. */
+class Opt(val key: String, val label: String, val values: List<String>, val def: Int)
+
 @UnstableApi
 class MainActivity : Activity() {
+    companion object {
+        /** Sopravvivono al ricaricamento dell'interfaccia (cambio dimensione testo ecc.). */
+        var keepXt: Xtream? = null
+        var webInst: Web? = null
+        var reopenSettings = false
+        val SCALES = floatArrayOf(0.7f, 0.85f, 1f, 1.2f)
+    }
+
     private lateinit var store: Store
     private lateinit var player: ExoPlayer
     private lateinit var root: FrameLayout
@@ -75,6 +88,7 @@ class MainActivity : Activity() {
     private lateinit var subs: SubtitleView
     private lateinit var loginView: LinearLayout
     private lateinit var browseView: LinearLayout
+    private lateinit var settingsView: ScrollView
     private lateinit var overlay: LinearLayout
     private lateinit var toast: TextView
     private lateinit var wait: TextView
@@ -84,9 +98,17 @@ class MainActivity : Activity() {
     private lateinit var loginMsg: TextView
     private lateinit var tabViews: List<TextView>
     private lateinit var catList: ListView
-    private lateinit var itemList: ListView
+    private lateinit var itemList: GridView
     private lateinit var title: TextView
     private lateinit var web: Web
+
+    // anteprima in piccolo
+    private lateinit var previewBox: LinearLayout
+    private lateinit var pSurface: SurfaceView
+    private lateinit var pAspect: AspectRatioFrameLayout
+    private lateinit var pTitle: TextView
+    private lateinit var pEpg: TextView
+    private var previewItem: Item? = null
 
     // controlli del player
     private lateinit var ovTitle: TextView
@@ -102,7 +124,7 @@ class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
     private var xt: Xtream? = null
-    private var mode = 0            // 0 accesso, 1 elenco, 2 riproduzione
+    private var mode = 0            // 0 accesso, 1 elenco, 2 schermo intero, 3 impostazioni
     private var tab = LIVE
     private var cats = listOf<Cat>()
     private var items = listOf<Item>()
@@ -122,15 +144,34 @@ class MainActivity : Activity() {
     private var epgText = listOf<String>()
     private var epgAt = 0L
     private var tick = 0
+    private var sc = 1f
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = (v * resources.displayMetrics.density * sc).toInt()
+    private fun tsz(v: Float) = v * sc
+
+    private val options = listOf(
+        Opt("adult", "Contenuti per adulti", listOf("Nascosti", "Visibili"), 0),
+        Opt("scale", "Dimensione di testi e pulsanti", listOf("Molto piccola", "Piccola", "Normale", "Grande"), 2),
+        Opt("view_live", "Diretta: visualizzazione", listOf("Elenco", "Griglia"), 0),
+        Opt("view_vod", "Film e serie: visualizzazione", listOf("Elenco", "Griglia"), 1),
+        Opt("thumb", "Dimensione delle anteprime in griglia", listOf("Piccole", "Medie", "Grandi"), 1),
+        Opt("preview", "Anteprima video dei canali (un clic = piccola, due = schermo intero)", listOf("No", "Sì"), 1),
+        Opt("resume", "Riprendi film ed episodi da dove eri", listOf("No", "Sì"), 1),
+        Opt("fit", "Formato schermo predefinito", listOf("Adatta", "Riempi", "Zoom"), 0),
+        Opt("ctl", "I controlli restano sullo schermo per", listOf("4 secondi", "7 secondi", "12 secondi"), 1),
+        Opt("lang", "Lingua audio preferita", listOf("Automatica", "Italiano", "Inglese"), 0)
+    )
+
+    private fun opt(key: String) = options.first { it.key == key }.let { store.int(key, it.def) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         store = Store(this)
+        sc = SCALES[opt("scale").coerceIn(0, SCALES.size - 1)]
         favKeys = store.favKeys()
+        fitMode = opt("fit")
 
         root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -141,19 +182,21 @@ class MainActivity : Activity() {
         root.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         subs = SubtitleView(this)
         root.addView(subs, FrameLayout.LayoutParams(-1, -1))
+        applyFit()
 
         buildBrowse()
+        buildSettings()
         buildLogin()
         buildOverlay()
 
         toast = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 22f
+            setTextColor(Color.WHITE); textSize = tsz(22f)
             setBackgroundColor(0xCC000000.toInt())
             setPadding(dp(18), dp(10), dp(18), dp(10)); visibility = View.GONE
         }
         root.addView(toast, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(dp(24), dp(24), dp(24), 0) })
         wait = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 26f; text = "⏳ Carico…"
+            setTextColor(Color.WHITE); textSize = tsz(26f); text = "⏳ Carico…"
             setBackgroundColor(0xCC000000.toInt())
             setPadding(dp(22), dp(12), dp(22), dp(12)); visibility = View.GONE
         }
@@ -166,7 +209,9 @@ class MainActivity : Activity() {
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(25000)
         player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
-        player.setVideoSurfaceView(surface)
+        player.setVideoSurfaceView(pSurface)
+        val lang = listOf(null, "it", "en")[opt("lang").coerceIn(0, 2)]
+        if (lang != null) player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setPreferredAudioLanguage(lang).build()
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 if (mode == 2) wait.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
@@ -176,7 +221,10 @@ class MainActivity : Activity() {
                 }
             }
             override fun onVideoSizeChanged(v: VideoSize) {
-                if (v.height > 0) aspect.setAspectRatio(v.width * v.pixelWidthHeightRatio / v.height)
+                if (v.height > 0) {
+                    val r = v.width * v.pixelWidthHeightRatio / v.height
+                    aspect.setAspectRatio(r); pAspect.setAspectRatio(r)
+                }
             }
             override fun onCues(cueGroup: CueGroup) { subs.setCues(cueGroup.cues) }
             override fun onPlayerError(error: PlaybackException) {
@@ -186,16 +234,23 @@ class MainActivity : Activity() {
                     startUrl(xt!!.url(cur, "ts"))
                 } else {
                     wait.visibility = View.GONE
-                    flash("Non disponibile. Indietro per tornare all'elenco")
+                    flash("Non disponibile")
                 }
             }
         })
 
-        web = Web(store) { s, u, p -> ui.post { etServer.setText(s); etUser.setText(u); etPass.setText(p); doLogin() } }
+        web = webInst ?: Web(store) { _, _, _ -> }.also { webInst = it }
+        web.onLogin = { s, u, p -> ui.post { etServer.setText(s); etUser.setText(u); etPass.setText(p); doLogin() } }
         web.start()
         ui.post(ticker)
 
-        if (store.server.isNotBlank() && store.user.isNotBlank()) {
+        val kept = keepXt
+        if (kept != null) {
+            xt = kept
+            kept.adult = opt("adult") == 1
+            showBrowse(false)
+            if (reopenSettings) { reopenSettings = false; showSettings() }
+        } else if (store.server.isNotBlank() && store.user.isNotBlank()) {
             etServer.setText(store.server); etUser.setText(store.user); etPass.setText(store.pass)
             doLogin()
         } else showLogin("")
@@ -214,7 +269,7 @@ class MainActivity : Activity() {
 
     private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
-        textSize = 20f
+        textSize = tsz(20f)
         setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
         setPadding(dp(18), dp(10), dp(18), dp(10))
@@ -228,7 +283,7 @@ class MainActivity : Activity() {
     private fun field(hint: String, type: Int) = EditText(this).apply {
         this.hint = hint
         inputType = type
-        textSize = 22f
+        textSize = tsz(22f)
         setTextColor(Color.WHITE)
         setHintTextColor(0xFF64748B.toInt())
         setBackgroundColor(0xFF1E293B.toInt())
@@ -251,9 +306,9 @@ class MainActivity : Activity() {
             setPadding(dp(80), dp(30), dp(80), dp(30))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = 34f; setTextColor(Color.WHITE) })
+        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = tsz(34f); setTextColor(Color.WHITE) })
         left.addView(TextView(this).apply {
-            text = "Inserisci i dati del tuo servizio"; textSize = 18f; setTextColor(0xFF94A3B8.toInt())
+            text = "Inserisci i dati del tuo servizio"; textSize = tsz(18f); setTextColor(0xFF94A3B8.toInt())
             setPadding(0, dp(4), 0, dp(14))
         })
         etServer = field("Indirizzo server o link completo", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -263,7 +318,7 @@ class MainActivity : Activity() {
         left.addView(etServer, lp)
         left.addView(etUser, lp)
         left.addView(etPass, lp)
-        loginMsg = TextView(this).apply { textSize = 18f; setTextColor(0xFFF87171.toInt()); setPadding(0, dp(8), 0, dp(8)) }
+        loginMsg = TextView(this).apply { textSize = tsz(18f); setTextColor(0xFFF87171.toInt()); setPadding(0, dp(8), 0, dp(8)) }
         left.addView(loginMsg)
         left.addView(button("Accedi") { doLogin() }, LinearLayout.LayoutParams(-1, -2))
         loginView.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
@@ -273,7 +328,7 @@ class MainActivity : Activity() {
         right.addView(ImageView(this).apply { setImageBitmap(qr(addr, 360)) }, LinearLayout.LayoutParams(dp(230), dp(230)))
         right.addView(TextView(this).apply {
             text = "Più comodo dal telefono:\ninquadra il QR (stessa rete Wi-Fi)\ne inserisci link, utente e password.\n\n$addr"
-            textSize = 16f; setTextColor(0xFF38BDF8.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+            textSize = tsz(16f); setTextColor(0xFF38BDF8.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
         })
         loginView.addView(right, LinearLayout.LayoutParams(-2, -2))
         root.addView(loginView, FrameLayout.LayoutParams(-1, -1))
@@ -284,7 +339,7 @@ class MainActivity : Activity() {
         browseView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFF0F172A.toInt())
-            setPadding(dp(24), dp(16), dp(24), dp(16))
+            setPadding(dp(24), dp(14), dp(24), dp(14))
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val names = listOf("📺 Diretta" to LIVE, "🎬 Film" to VOD, "📚 Serie" to SERIE)
@@ -293,16 +348,41 @@ class MainActivity : Activity() {
         tabViews.forEach { bar.addView(it, m) }
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         bar.addView(button("🔎 Cerca") { askSearch() }, m)
-        bar.addView(button("⎋ Esci") { logout() }, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(button("⚙ Impostazioni") { showSettings() }, LinearLayout.LayoutParams(-2, -2))
         browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
-        title = TextView(this).apply { textSize = 16f; setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(10), 0, dp(6)) }
+        title = TextView(this).apply { textSize = tsz(16f); setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(8), 0, dp(6)) }
         browseView.addView(title, LinearLayout.LayoutParams(-1, -2))
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        // colonna sinistra: anteprima (quando c'è) sopra le categorie
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        previewBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(0, 0, 0, dp(8)) }
+        pSurface = SurfaceView(this)
+        pAspect = AspectRatioFrameLayout(this)
+        pAspect.addView(pSurface, FrameLayout.LayoutParams(-1, -1))
+        val pFrame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        pFrame.addView(pAspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        previewBox.addView(pFrame, LinearLayout.LayoutParams(-1, dp(190)))
+        pTitle = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), dp(6), 0, 0) }
+        pEpg = TextView(this).apply { textSize = tsz(14f); setTextColor(0xFFCBD5E1.toInt()); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(4), 0, 0, 0) }
+        previewBox.addView(pTitle)
+        previewBox.addView(pEpg)
+        previewBox.addView(TextView(this).apply { text = "OK di nuovo = schermo intero"; textSize = tsz(13f); setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(2), 0, 0) })
+        left.addView(previewBox, LinearLayout.LayoutParams(-1, -2))
         catList = ListView(this).apply { divider = null; setSelector(ColorDrawable(0x6638BDF8)); isFocusable = true }
-        itemList = ListView(this).apply { divider = null; setSelector(ColorDrawable(0x6638BDF8)); isFocusable = true }
-        body.addView(catList, LinearLayout.LayoutParams(dp(330), -1).apply { setMargins(0, 0, dp(16), 0) })
+        left.addView(catList, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(left, LinearLayout.LayoutParams(dp(340), -1).apply { setMargins(0, 0, dp(16), 0) })
+
+        itemList = GridView(this).apply {
+            setSelector(ColorDrawable(0xAA38BDF8.toInt()))
+            isFocusable = true
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing = dp(8)
+            verticalSpacing = dp(8)
+            clipToPadding = false
+        }
         body.addView(itemList, LinearLayout.LayoutParams(0, -1, 1f))
         browseView.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -316,8 +396,61 @@ class MainActivity : Activity() {
         browseView.visibility = View.GONE
     }
 
+    // ---------- impostazioni ----------
+
+    private fun buildSettings() {
+        settingsView = ScrollView(this).apply { setBackgroundColor(0xFF0F172A.toInt()); visibility = View.GONE; isFillViewport = true }
+        root.addView(settingsView, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun showSettings() {
+        mode = 3
+        browseView.visibility = View.GONE
+        loginView.visibility = View.GONE
+        settingsView.visibility = View.VISIBLE
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(120), dp(24), dp(120), dp(24)) }
+        col.addView(TextView(this).apply { text = "⚙ Impostazioni"; textSize = tsz(30f); setTextColor(Color.WHITE); setPadding(0, 0, 0, dp(6)) })
+        col.addView(TextView(this).apply { text = "Premi OK su una voce per cambiare valore. Indietro per tornare."; textSize = tsz(15f); setTextColor(0xFF94A3B8.toInt()); setPadding(0, 0, 0, dp(14)) })
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) }
+        var first: View? = null
+        for (o in options) {
+            val cur = store.int(o.key, o.def).coerceIn(0, o.values.size - 1)
+            val b = button("${o.label}:  ${o.values[cur]}") {
+                store.setInt(o.key, (store.int(o.key, o.def) + 1) % o.values.size)
+                // ricarica l'interfaccia per applicare dimensioni, adulti ecc.
+                keepXt = xt; reopenSettings = true
+                recreate()
+            }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
+            col.addView(b, lp)
+            if (first == null) first = b
+        }
+        col.addView(button("⎋ Cambia account / Esci") {
+            player.stop(); previewItem = null
+            store.clear(); keepXt = null; xt = null
+            etPass.setText("")
+            settingsView.visibility = View.GONE
+            showLogin("")
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
+        col.addView(TextView(this).apply {
+            val v = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
+            text = "TV Lista $v"; textSize = tsz(14f); setTextColor(0xFF64748B.toInt()); setPadding(0, dp(14), 0, 0)
+        })
+        settingsView.removeAllViews()
+        settingsView.addView(col)
+        first?.requestFocus()
+    }
+
+    private fun closeSettings() {
+        settingsView.visibility = View.GONE
+        mode = 1
+        browseView.visibility = View.VISIBLE
+        itemList.requestFocus()
+    }
+
+    // ---------- controlli del player ----------
+
     private fun ctl(text: String, onClick: () -> Unit) = button(text) { onClick(); armHide() }.apply {
-        textSize = 18f
+        textSize = tsz(18f)
         setPadding(dp(14), dp(8), dp(14), dp(8))
     }
 
@@ -328,10 +461,10 @@ class MainActivity : Activity() {
             setPadding(dp(40), dp(18), dp(40), dp(18))
             visibility = View.GONE
         }
-        ovTitle = TextView(this).apply { textSize = 24f; setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
-        ovEpg = TextView(this).apply { textSize = 17f; setTextColor(0xFFCBD5E1.toInt()); setPadding(0, dp(2), 0, 0) }
+        ovTitle = TextView(this).apply { textSize = tsz(24f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
+        ovEpg = TextView(this).apply { textSize = tsz(17f); setTextColor(0xFFCBD5E1.toInt()); setPadding(0, dp(2), 0, 0) }
         ovBar = Bar(this)
-        ovTime = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.END }
+        ovTime = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); gravity = Gravity.END }
         overlay.addView(ovTitle)
         overlay.addView(ovEpg)
         overlay.addView(ovBar, LinearLayout.LayoutParams(-1, dp(26)).apply { setMargins(0, dp(10), 0, 0) })
@@ -363,6 +496,7 @@ class MainActivity : Activity() {
         overlay.addView(row1)
         extraSeek.forEach { row2.addView(it, gap) }
         overlay.addView(row2)
+
         btnFav = ctl("☆ Preferito") { playing.getOrNull(idx)?.let { toggleFav(it); refreshOverlay() } }
         btnSpeed = ctl("⚡ 1×") { chooseSpeed() }
         btnFormat = ctl("🖼 Adatta") { cycleFit() }
@@ -399,6 +533,7 @@ class MainActivity : Activity() {
     private fun showLogin(msg: String) {
         mode = 0
         browseView.visibility = View.GONE
+        settingsView.visibility = View.GONE
         loginView.visibility = View.VISIBLE
         loginMsg.text = msg
         etServer.requestFocus()
@@ -418,21 +553,14 @@ class MainActivity : Activity() {
                 loginMsg.setTextColor(0xFFF87171.toInt())
                 if (err != null || x == null) { showLogin(err ?: ""); etServer.setText(srv); etUser.setText(usr) }
                 else {
-                    xt = x
+                    x.adult = opt("adult") == 1
+                    xt = x; keepXt = x
                     store.server = x.base; store.user = usr; store.pass = pwd
                     catCache.clear(); allCache.clear()
-                    showBrowse()
+                    showBrowse(true)
                 }
             }
         }
-    }
-
-    private fun logout() {
-        player.stop()
-        store.clear()
-        xt = null
-        etPass.setText("")
-        showLogin("")
     }
 
     // ---------- elenco ----------
@@ -485,10 +613,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showBrowse() {
-        checkUpdate()
+    private fun showBrowse(checkUpd: Boolean) {
+        if (checkUpd) checkUpdate()
         mode = 1
         loginView.visibility = View.GONE
+        settingsView.visibility = View.GONE
         browseView.visibility = View.VISIBLE
         selectTab(tab)
     }
@@ -497,7 +626,7 @@ class MainActivity : Activity() {
         tab = t
         backItems = null
         tabViews.forEachIndexed { i, v -> v.isSelected = i == t }
-        items = emptyList(); itemList.adapter = ItemAdapter(items)
+        items = emptyList(); setupGrid(); itemList.adapter = ItemAdapter(items)
         title.text = "Carico le categorie…"
         val cached = catCache[t]
         if (cached != null) { showCats(cached); return }
@@ -531,8 +660,22 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun gridCols(): Int {
+        val view = opt(if (tab == LIVE) "view_live" else "view_vod")
+        if (view == 0) return 1
+        return intArrayOf(8, 6, 4)[opt("thumb").coerceIn(0, 2)]
+    }
+
+    private fun setupGrid() {
+        itemList.numColumns = gridCols()
+        val g = gridCols() > 1
+        itemList.horizontalSpacing = if (g) dp(8) else 0
+        itemList.verticalSpacing = if (g) dp(10) else 0
+    }
+
     private fun showItems(l: List<Item>, name: String) {
         items = l; itemsTitle = name
+        setupGrid()
         itemList.adapter = ItemAdapter(l)
         title.text = "$name  ·  ${l.size}" + if (l.isNotEmpty()) "   (tieni premuto OK = ⭐)" else ""
         itemList.setSelection(0)
@@ -562,6 +705,10 @@ class MainActivity : Activity() {
                     }
                 } catch (_: Exception) { ui.post { title.text = "Episodi non disponibili" } }
             }
+        } else if (it.kind == LIVE && opt("preview") == 1) {
+            val pv = previewItem
+            if (pv != null && pv.id == it.id && player.playbackState != Player.STATE_IDLE) goFullscreen()
+            else startPreview(items, pos)
         } else play(items, pos)
     }
 
@@ -594,7 +741,7 @@ class MainActivity : Activity() {
         override fun getItemId(p: Int) = p.toLong()
         override fun getView(p: Int, v: View?, parent: ViewGroup): View {
             val t = (v as? TextView) ?: TextView(this@MainActivity).apply {
-                textSize = 20f; setTextColor(Color.WHITE); setPadding(dp(14), dp(12), dp(14), dp(12)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                textSize = tsz(18f); setTextColor(Color.WHITE); setPadding(dp(12), dp(10), dp(12), dp(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
             }
             t.text = l[p].name
             return t
@@ -606,21 +753,50 @@ class MainActivity : Activity() {
         override fun getItem(p: Int) = l[p]
         override fun getItemId(p: Int) = p.toLong()
         override fun getView(p: Int, v: View?, parent: ViewGroup): View {
-            val row = (v as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+            val cols = gridCols()
+            val it = l[p]
+            val seen = it.kind != LIVE && store.pos(it) > 30000
+            val label = (if (isFav(it)) "⭐ " else "") + (if (seen) "▶ " else "") + it.name
+            return if (cols == 1) listRow(v, it, label) else cell(v, it, label, cols)
+        }
+
+        private fun listRow(v: View?, it: Item, label: String): View {
+            val row = (v as? LinearLayout)?.takeIf { it.tag == "row" } ?: LinearLayout(this@MainActivity).apply {
+                tag = "row"
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(56), dp(56)))
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(50), dp(50)))
                 addView(TextView(this@MainActivity).apply {
-                    textSize = 20f; setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                    textSize = tsz(18f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(14), 0, 0, 0)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
             }
-            val it = l[p]
-            val seen = it.kind != LIVE && store.pos(it) > 30000
-            (row.getChildAt(1) as TextView).text = (if (isFav(it)) "⭐ " else "") + (if (seen) "▶ " else "") + it.name
+            (row.getChildAt(1) as TextView).text = label
             val iv = row.getChildAt(0) as ImageView
             if (it.kind == EP && it.icon.isBlank()) { iv.tag = null; iv.setImageDrawable(null) } else Img.load(it.icon, iv)
             return row
+        }
+
+        private fun cell(v: View?, it: Item, label: String, cols: Int): View {
+            val c = (v as? LinearLayout)?.takeIf { it.tag == "cell" } ?: LinearLayout(this@MainActivity).apply {
+                tag = "cell"
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF1E293B.toInt()) })
+                addView(TextView(this@MainActivity).apply {
+                    textSize = tsz(14f); setTextColor(Color.WHITE); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(4), 0, 0)
+                })
+            }
+            val total = if (itemList.width > 0) itemList.width else dp(700)
+            val cw = ((total - dp(8) * (cols - 1)) / cols) - dp(8)
+            val ih = when (it.kind) { LIVE -> (cw * 0.62f).toInt(); EP -> (cw * 0.56f).toInt(); else -> (cw * 1.45f).toInt() }
+            val iv = c.getChildAt(0) as ImageView
+            iv.layoutParams = LinearLayout.LayoutParams(cw, ih)
+            iv.scaleType = if (it.kind == LIVE) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            (c.getChildAt(1) as TextView).text = label
+            if (it.kind == EP && it.icon.isBlank()) { iv.tag = null; iv.setImageDrawable(null) } else Img.load(it.icon, iv)
+            return c
         }
     }
 
@@ -632,6 +808,39 @@ class MainActivity : Activity() {
         player.playWhenReady = true
     }
 
+    /** Anteprima in piccolo nella pagina di scelta. */
+    private fun startPreview(l: List<Item>, i: Int) {
+        val x = xt ?: return
+        val it = l.getOrNull(i) ?: return
+        playing = l; idx = i; triedTs = false
+        previewItem = it
+        subs.setCues(emptyList())
+        player.setVideoSurfaceView(pSurface)
+        player.playbackParameters = PlaybackParameters(1f)
+        previewBox.visibility = View.VISIBLE
+        pTitle.text = it.name; pEpg.text = ""
+        epgText = emptyList(); epgAt = 0
+        startUrl(x.url(it))
+        thread {
+            val e = x.epg(it.id)
+            ui.post { if (previewItem === it && e.isNotEmpty()) pEpg.text = e[0] }
+        }
+    }
+
+    private fun stopPreview() {
+        previewItem = null
+        player.stop()
+        previewBox.visibility = View.GONE
+    }
+
+    private fun goFullscreen() {
+        mode = 2
+        browseView.visibility = View.GONE
+        player.setVideoSurfaceView(surface)
+        root.requestFocus()
+        showOverlay(false)
+    }
+
     private fun play(l: List<Item>, i: Int) {
         val x = xt ?: return
         if (i !in l.indices) return
@@ -639,15 +848,18 @@ class MainActivity : Activity() {
         saveProgress()
         playing = l; idx = i; triedTs = false
         val it = l[i]
+        previewItem = null
+        previewBox.visibility = View.GONE
         mode = 2
         browseView.visibility = View.GONE
         root.requestFocus()
         subs.setCues(emptyList())
-        player.playbackParameters = PlaybackParameters(speeds[speedIdx])
+        player.setVideoSurfaceView(surface)
+        player.playbackParameters = PlaybackParameters(if (it.kind == LIVE) 1f else speeds[speedIdx])
         wait.text = "⏳ Carico…"; wait.visibility = View.VISIBLE
         var start = 0L
         if (it.kind != LIVE) {
-            val p = store.pos(it)
+            val p = if (opt("resume") == 1) store.pos(it) else 0L
             if (p > 30000) { start = p - 3000; flash("Riprendo da ${fmt(p)}") } else flash(it.name)
         } else flash(it.name)
         epgText = emptyList(); epgAt = 0
@@ -674,13 +886,24 @@ class MainActivity : Activity() {
 
     private fun stopPlayback() {
         saveProgress()
-        player.stop()
         hideOverlay()
         wait.visibility = View.GONE
         subs.setCues(emptyList())
         ui.removeCallbacks(sleepRun)
+        val cur = playing.getOrNull(idx)
         mode = 1
         browseView.visibility = View.VISIBLE
+        if (cur != null && cur.kind == LIVE && opt("preview") == 1) {
+            // torna all'anteprima in piccolo
+            previewItem = cur
+            player.setVideoSurfaceView(pSurface)
+            previewBox.visibility = View.VISIBLE
+            pTitle.text = cur.name
+        } else {
+            player.stop()
+            previewItem = null
+            previewBox.visibility = View.GONE
+        }
         (itemList.adapter as? BaseAdapter)?.notifyDataSetChanged()
         itemList.requestFocus()
         if (idx in items.indices) itemList.setSelection(idx)
@@ -710,7 +933,7 @@ class MainActivity : Activity() {
 
     private fun armHide() {
         ui.removeCallbacks(hideOv)
-        ui.postDelayed(hideOv, 7000)
+        ui.postDelayed(hideOv, intArrayOf(4000, 7000, 12000)[opt("ctl").coerceIn(0, 2)].toLong())
     }
 
     private fun showOverlay(active: Boolean) {
@@ -732,6 +955,7 @@ class MainActivity : Activity() {
         ovTitle.text = cur.name
         btnPlay.text = if (player.playWhenReady) "⏸" else "▶"
         (seekBtns + extraSeek).forEach { it.visibility = if (live) View.GONE else View.VISIBLE }
+        btnSpeed.visibility = if (live) View.GONE else View.VISIBLE
         ovBar.visibility = if (live) View.GONE else View.VISIBLE
         ovTime.visibility = if (live) View.GONE else View.VISIBLE
         btnFav.text = if (isFav(cur)) "★ Preferito" else "☆ Preferito"
@@ -772,13 +996,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun cycleFit() {
-        fitMode = (fitMode + 1) % 3
+    private fun applyFit() {
         aspect.resizeMode = when (fitMode) {
             1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
             2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
+    }
+
+    private fun cycleFit() {
+        fitMode = (fitMode + 1) % 3
+        applyFit()
         refreshOverlay()
     }
 
@@ -824,7 +1052,7 @@ class MainActivity : Activity() {
             .setOnDismissListener { armHide(); root.requestFocus() }.show()
     }
 
-    private val sleepRun = Runnable { player.pause(); flash("Timer scaduto"); stopPlayback() }
+    private val sleepRun = Runnable { player.pause(); flash("Timer scaduto"); stopPlayback(); stopPreview() }
 
     private fun chooseSleep() {
         val mins = intArrayOf(0, 15, 30, 45, 60, 90, 120)
@@ -861,9 +1089,14 @@ class MainActivity : Activity() {
                     else -> super.onKeyDown(k, e)
                 }
             }
+            3 -> if (k == KeyEvent.KEYCODE_BACK) { closeSettings(); return true }
             1 -> if (k == KeyEvent.KEYCODE_BACK) {
                 val b = backItems
-                if (b != null) { backItems = null; showItems(b, backTitle) } else finish()
+                when {
+                    previewItem != null -> stopPreview()
+                    b != null -> { backItems = null; showItems(b, backTitle) }
+                    else -> finish()
+                }
                 return true
             }
         }
@@ -871,6 +1104,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() { super.onStop(); saveProgress(); player.pause() }
-    override fun onStart() { super.onStart(); if (mode == 2) player.play() }
+    override fun onStart() { super.onStart(); if (mode == 2 || previewItem != null) player.play() }
     override fun onDestroy() { super.onDestroy(); ui.removeCallbacksAndMessages(null); player.release() }
 }
+
