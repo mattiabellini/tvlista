@@ -161,6 +161,8 @@ class MainActivity : Activity() {
         Opt("resume", "Riprendi film ed episodi da dove eri", listOf("No", "Sì"), 1),
         Opt("fit", "Formato schermo predefinito", listOf("Adatta", "Riempi", "Zoom"), 0),
         Opt("ctl", "I controlli restano sullo schermo per", listOf("4 secondi", "7 secondi", "12 secondi"), 1),
+        Opt("ovcolor", "Controlli: colore di sfondo", listOf("Nero", "Blu notte", "Grigio scuro", "Viola scuro"), 0),
+        Opt("ovalpha", "Controlli: trasparenza dello sfondo (0% = invisibile)", (0..10).map { "${it * 10}%" }, 9),
         Opt("lang", "Lingua audio preferita", listOf("Automatica", "Italiano", "Inglese"), 0)
     )
 
@@ -477,14 +479,17 @@ class MainActivity : Activity() {
     private fun buildOverlay() {
         overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xDD000000.toInt())
+            val base = intArrayOf(0x000000, 0x0F1B3D, 0x2A2A2E, 0x2B1245)[opt("ovcolor").coerceIn(0, 3)]
+            val alpha = (opt("ovalpha").coerceIn(0, 10) * 255 / 10)
+            setBackgroundColor((alpha shl 24) or base)
             setPadding(dp(40), dp(18), dp(40), dp(18))
             visibility = View.GONE
         }
-        ovTitle = TextView(this).apply { textSize = tsz(24f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
-        ovEpg = TextView(this).apply { textSize = tsz(17f); setTextColor(0xFFCBD5E1.toInt()); setPadding(0, dp(2), 0, 0) }
+        // Ombra sul testo: resta leggibile anche con lo sfondo molto trasparente.
+        ovTitle = TextView(this).apply { textSize = tsz(24f); setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
+        ovEpg = TextView(this).apply { textSize = tsz(17f); setTextColor(0xFFCBD5E1.toInt()); setPadding(0, dp(2), 0, 0); setShadowLayer(6f, 0f, 0f, Color.BLACK) }
         ovBar = Bar(this)
-        ovTime = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); gravity = Gravity.END }
+        ovTime = TextView(this).apply { textSize = tsz(16f); setTextColor(Color.WHITE); gravity = Gravity.END; setShadowLayer(6f, 0f, 0f, Color.BLACK) }
         overlay.addView(ovTitle)
         overlay.addView(ovEpg)
         overlay.addView(ovBar, LinearLayout.LayoutParams(-1, dp(26)).apply { setMargins(0, dp(10), 0, 0) })
