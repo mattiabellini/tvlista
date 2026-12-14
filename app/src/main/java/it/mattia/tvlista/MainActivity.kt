@@ -1,0 +1,876 @@
+package it.mattia.tvlista
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.SubtitleView
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/** Barra di avanzamento disegnata a mano: posizione e parte già caricata. */
+class Bar(ctx: Context) : View(ctx) {
+    var pos = 0f
+    var buf = 0f
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(c: Canvas) {
+        val h = height.toFloat()
+        val r = RectF(0f, h * 0.3f, width.toFloat(), h * 0.7f)
+        p.color = 0x55FFFFFF; c.drawRoundRect(r, h / 2, h / 2, p)
+        p.color = 0x99FFFFFF.toInt(); c.drawRoundRect(RectF(0f, r.top, width * buf, r.bottom), h / 2, h / 2, p)
+        p.color = 0xFF38BDF8.toInt(); c.drawRoundRect(RectF(0f, r.top, width * pos, r.bottom), h / 2, h / 2, p)
+        c.drawCircle(width * pos, h / 2, h * 0.45f, p)
+    }
+}
+
+@UnstableApi
+class MainActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var player: ExoPlayer
+    private lateinit var root: FrameLayout
+    private lateinit var surface: SurfaceView
+    private lateinit var aspect: AspectRatioFrameLayout
+    private lateinit var subs: SubtitleView
+    private lateinit var loginView: LinearLayout
+    private lateinit var browseView: LinearLayout
+    private lateinit var overlay: LinearLayout
+    private lateinit var toast: TextView
+    private lateinit var wait: TextView
+    private lateinit var etServer: EditText
+    private lateinit var etUser: EditText
+    private lateinit var etPass: EditText
+    private lateinit var loginMsg: TextView
+    private lateinit var tabViews: List<TextView>
+    private lateinit var catList: ListView
+    private lateinit var itemList: ListView
+    private lateinit var title: TextView
+    private lateinit var web: Web
+
+    // controlli del player
+    private lateinit var ovTitle: TextView
+    private lateinit var ovEpg: TextView
+    private lateinit var ovBar: Bar
+    private lateinit var ovTime: TextView
+    private lateinit var btnPlay: TextView
+    private lateinit var btnFav: TextView
+    private lateinit var btnFormat: TextView
+    private lateinit var btnSpeed: TextView
+    private lateinit var seekBtns: List<TextView>
+    private lateinit var extraSeek: List<TextView>
+
+    private val ui = Handler(Looper.getMainLooper())
+    private var xt: Xtream? = null
+    private var mode = 0            // 0 accesso, 1 elenco, 2 riproduzione
+    private var tab = LIVE
+    private var cats = listOf<Cat>()
+    private var items = listOf<Item>()
+    private var itemsTitle = ""
+    private var backItems: List<Item>? = null
+    private var backTitle = ""
+    private var playing = listOf<Item>()
+    private var idx = -1
+    private var prevIdx = -1
+    private var triedTs = false
+    private val catCache = HashMap<Int, List<Cat>>()
+    private val allCache = HashMap<Int, List<Item>>()
+    private var favKeys = setOf<String>()
+    private var fitMode = 0
+    private var speedIdx = 2
+    private val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+    private var epgText = listOf<String>()
+    private var epgAt = 0L
+    private var tick = 0
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        store = Store(this)
+        favKeys = store.favKeys()
+
+        root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+        root.isFocusable = true
+        surface = SurfaceView(this)
+        aspect = AspectRatioFrameLayout(this)
+        aspect.addView(surface, FrameLayout.LayoutParams(-1, -1))
+        root.addView(aspect, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        subs = SubtitleView(this)
+        root.addView(subs, FrameLayout.LayoutParams(-1, -1))
+
+        buildBrowse()
+        buildLogin()
+        buildOverlay()
+
+        toast = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 22f
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(dp(18), dp(10), dp(18), dp(10)); visibility = View.GONE
+        }
+        root.addView(toast, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(dp(24), dp(24), dp(24), 0) })
+        wait = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 26f; text = "⏳ Carico…"
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(dp(22), dp(12), dp(22), dp(12)); visibility = View.GONE
+        }
+        root.addView(wait, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        setContentView(root)
+
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15000)
+            .setReadTimeoutMs(25000)
+        player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        player.setVideoSurfaceView(surface)
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (mode == 2) wait.visibility = if (state == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                if (state == Player.STATE_ENDED && mode == 2) {
+                    playing.getOrNull(idx)?.let { store.setPos(it, 0) }
+                    if (playing.getOrNull(idx)?.kind == EP && idx + 1 < playing.size) play(playing, idx + 1)
+                }
+            }
+            override fun onVideoSizeChanged(v: VideoSize) {
+                if (v.height > 0) aspect.setAspectRatio(v.width * v.pixelWidthHeightRatio / v.height)
+            }
+            override fun onCues(cueGroup: CueGroup) { subs.setCues(cueGroup.cues) }
+            override fun onPlayerError(error: PlaybackException) {
+                val cur = playing.getOrNull(idx)
+                if (cur != null && cur.kind == LIVE && !triedTs) {
+                    triedTs = true
+                    startUrl(xt!!.url(cur, "ts"))
+                } else {
+                    wait.visibility = View.GONE
+                    flash("Non disponibile. Indietro per tornare all'elenco")
+                }
+            }
+        })
+
+        web = Web(store) { s, u, p -> ui.post { etServer.setText(s); etUser.setText(u); etPass.setText(p); doLogin() } }
+        web.start()
+        ui.post(ticker)
+
+        if (store.server.isNotBlank() && store.user.isNotBlank()) {
+            etServer.setText(store.server); etUser.setText(store.user); etPass.setText(store.pass)
+            doLogin()
+        } else showLogin("")
+    }
+
+    // ---------- viste ----------
+
+    private fun btnBg(): StateListDrawable {
+        fun box(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(10).toFloat() }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), box(0xFF38BDF8.toInt()))
+            addState(intArrayOf(android.R.attr.state_selected), box(0xFF1D4ED8.toInt()))
+            addState(intArrayOf(), box(0xFF1E293B.toInt()))
+        }
+    }
+
+    private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 20f
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        setPadding(dp(18), dp(10), dp(18), dp(10))
+        background = btnBg()
+        isFocusable = true
+        isClickable = true
+        setOnClickListener { onClick() }
+        setOnFocusChangeListener { v, f -> (v as TextView).setTextColor(if (f) Color.BLACK else Color.WHITE) }
+    }
+
+    private fun field(hint: String, type: Int) = EditText(this).apply {
+        this.hint = hint
+        inputType = type
+        textSize = 22f
+        setTextColor(Color.WHITE)
+        setHintTextColor(0xFF64748B.toInt())
+        setBackgroundColor(0xFF1E293B.toInt())
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        setSingleLine()
+    }
+
+    private fun qr(text: String, size: Int): Bitmap {
+        val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 2))
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+        for (x in 0 until size) for (y in 0 until size) bmp.setPixel(x, y, if (m[x, y]) Color.BLACK else Color.WHITE)
+        return bmp
+    }
+
+    private fun buildLogin() {
+        loginView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xFF0F172A.toInt())
+            setPadding(dp(80), dp(30), dp(80), dp(30))
+        }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = 34f; setTextColor(Color.WHITE) })
+        left.addView(TextView(this).apply {
+            text = "Inserisci i dati del tuo servizio"; textSize = 18f; setTextColor(0xFF94A3B8.toInt())
+            setPadding(0, dp(4), 0, dp(14))
+        })
+        etServer = field("Indirizzo server o link completo", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        etUser = field("Nome utente", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        etPass = field("Password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) }
+        left.addView(etServer, lp)
+        left.addView(etUser, lp)
+        left.addView(etPass, lp)
+        loginMsg = TextView(this).apply { textSize = 18f; setTextColor(0xFFF87171.toInt()); setPadding(0, dp(8), 0, dp(8)) }
+        left.addView(loginMsg)
+        left.addView(button("Accedi") { doLogin() }, LinearLayout.LayoutParams(-1, -2))
+        loginView.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(50), 0, 0, 0) }
+        val addr = "http://${localIp()}:8080"
+        right.addView(ImageView(this).apply { setImageBitmap(qr(addr, 360)) }, LinearLayout.LayoutParams(dp(230), dp(230)))
+        right.addView(TextView(this).apply {
+            text = "Più comodo dal telefono:\ninquadra il QR (stessa rete Wi-Fi)\ne inserisci link, utente e password.\n\n$addr"
+            textSize = 16f; setTextColor(0xFF38BDF8.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+        })
+        loginView.addView(right, LinearLayout.LayoutParams(-2, -2))
+        root.addView(loginView, FrameLayout.LayoutParams(-1, -1))
+        loginView.visibility = View.GONE
+    }
+
+    private fun buildBrowse() {
+        browseView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0F172A.toInt())
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+        }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val names = listOf("📺 Diretta" to LIVE, "🎬 Film" to VOD, "📚 Serie" to SERIE)
+        tabViews = names.map { (n, t) -> button(n) { selectTab(t) } }
+        val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) }
+        tabViews.forEach { bar.addView(it, m) }
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(button("🔎 Cerca") { askSearch() }, m)
+        bar.addView(button("⎋ Esci") { logout() }, LinearLayout.LayoutParams(-2, -2))
+        browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
+
+        title = TextView(this).apply { textSize = 16f; setTextColor(0xFF38BDF8.toInt()); setPadding(dp(4), dp(10), 0, dp(6)) }
+        browseView.addView(title, LinearLayout.LayoutParams(-1, -2))
+
+        val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        catList = ListView(this).apply { divider = null; setSelector(ColorDrawable(0x6638BDF8)); isFocusable = true }
+        itemList = ListView(this).apply { divider = null; setSelector(ColorDrawable(0x6638BDF8)); isFocusable = true }
+        body.addView(catList, LinearLayout.LayoutParams(dp(330), -1).apply { setMargins(0, 0, dp(16), 0) })
+        body.addView(itemList, LinearLayout.LayoutParams(0, -1, 1f))
+        browseView.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        catList.setOnItemClickListener { _, _, pos, _ -> openCat(cats[pos]) }
+        itemList.setOnItemClickListener { _, _, pos, _ -> openItem(pos) }
+        itemList.setOnItemLongClickListener { _, _, pos, _ ->
+            items.getOrNull(pos)?.let { toggleFav(it); (itemList.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+            true
+        }
+        root.addView(browseView, FrameLayout.LayoutParams(-1, -1))
+        browseView.visibility = View.GONE
+    }
+
+    private fun ctl(text: String, onClick: () -> Unit) = button(text) { onClick(); armHide() }.apply {
+        textSize = 18f
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+    }
+
+    private fun buildOverlay() {
+        overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xDD000000.toInt())
+            setPadding(dp(40), dp(18), dp(40), dp(18))
+            visibility = View.GONE
+        }
+        ovTitle = TextView(this).apply { textSize = 24f; setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
+        ovEpg = TextView(this).apply { textSize = 17f; setTextColor(0xFFCBD5E1.toInt()); setPadding(0, dp(2), 0, 0) }
+        ovBar = Bar(this)
+        ovTime = TextView(this).apply { textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.END }
+        overlay.addView(ovTitle)
+        overlay.addView(ovEpg)
+        overlay.addView(ovBar, LinearLayout.LayoutParams(-1, dp(26)).apply { setMargins(0, dp(10), 0, 0) })
+        overlay.addView(ovTime)
+
+        val gap = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, dp(6), dp(8), 0) }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
+        val b30m = ctl("⏪ 30") { seek(-30000) }
+        val b10m = ctl("⏪ 10") { seek(-10000) }
+        btnPlay = ctl("⏸") { togglePause() }
+        val b10p = ctl("10 ⏩") { seek(10000) }
+        val b30p = ctl("30 ⏩") { seek(30000) }
+        val b2m = ctl("−2 min") { seek(-120000) }
+        val b2p = ctl("+2 min") { seek(120000) }
+        seekBtns = listOf(b10m, b10p)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE }
+        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL; visibility = View.GONE }
+        extraSeek = listOf(b2m, b30m, b30p, b2p)
+        row1.addView(ctl("⏮") { step(-1) }, gap)
+        row1.addView(b10m, gap)
+        row1.addView(btnPlay, gap)
+        row1.addView(b10p, gap)
+        row1.addView(ctl("⏭") { step(1) }, gap)
+        row1.addView(ctl("⚙ Altro") {
+            val open = row2.visibility != View.VISIBLE
+            row2.visibility = if (open) View.VISIBLE else View.GONE
+            row3.visibility = row2.visibility
+        }, gap)
+        overlay.addView(row1)
+        extraSeek.forEach { row2.addView(it, gap) }
+        overlay.addView(row2)
+        btnFav = ctl("☆ Preferito") { playing.getOrNull(idx)?.let { toggleFav(it); refreshOverlay() } }
+        btnSpeed = ctl("⚡ 1×") { chooseSpeed() }
+        btnFormat = ctl("🖼 Adatta") { cycleFit() }
+        row3.addView(ctl("🔊 Audio") { chooseTrack(C.TRACK_TYPE_AUDIO) }, gap)
+        row3.addView(ctl("💬 Sottotitoli") { chooseTrack(C.TRACK_TYPE_TEXT) }, gap)
+        row3.addView(btnSpeed, gap)
+        row3.addView(btnFormat, gap)
+        row3.addView(ctl("⏲ Timer") { chooseSleep() }, gap)
+        row3.addView(btnFav, gap)
+        row3.addView(ctl("🕘 Precedente") { backToPrev() }, gap)
+        overlay.addView(row3)
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+    }
+
+    private fun localIp(): String {
+        try {
+            for (ni in NetworkInterface.getNetworkInterfaces()) for (a in ni.inetAddresses)
+                if (!a.isLoopbackAddress && a is Inet4Address && a.isSiteLocalAddress) return a.hostAddress ?: ""
+        } catch (_: Exception) { }
+        return "?"
+    }
+
+    private fun flash(msg: String) {
+        ui.post {
+            toast.text = msg; toast.visibility = View.VISIBLE
+            ui.removeCallbacks(hideToast); ui.postDelayed(hideToast, 3000)
+        }
+    }
+
+    private val hideToast = Runnable { toast.visibility = View.GONE }
+
+    // ---------- accesso ----------
+
+    private fun showLogin(msg: String) {
+        mode = 0
+        browseView.visibility = View.GONE
+        loginView.visibility = View.VISIBLE
+        loginMsg.text = msg
+        etServer.requestFocus()
+    }
+
+    private fun doLogin() {
+        var srv = etServer.text.toString().trim()
+        var usr = etUser.text.toString().trim()
+        var pwd = etPass.text.toString()
+        Xtream.fromLink(srv)?.let { (s, u, p) -> srv = s; usr = u; pwd = p }
+        if (srv.isBlank() || usr.isBlank()) { loginMsg.text = "Servono indirizzo e nome utente"; return }
+        loginMsg.setTextColor(0xFF38BDF8.toInt()); loginMsg.text = "Accesso in corso…"
+        thread {
+            val x = try { Xtream(srv, usr, pwd) } catch (_: Exception) { null }
+            val err = if (x == null) "Indirizzo del server non valido" else x.login()
+            ui.post {
+                loginMsg.setTextColor(0xFFF87171.toInt())
+                if (err != null || x == null) { showLogin(err ?: ""); etServer.setText(srv); etUser.setText(usr) }
+                else {
+                    xt = x
+                    store.server = x.base; store.user = usr; store.pass = pwd
+                    catCache.clear(); allCache.clear()
+                    showBrowse()
+                }
+            }
+        }
+    }
+
+    private fun logout() {
+        player.stop()
+        store.clear()
+        xt = null
+        etPass.setText("")
+        showLogin("")
+    }
+
+    // ---------- elenco ----------
+
+    /** Controlla su GitHub se c'è una versione più nuova e, se l'utente vuole, la scarica e la installa. */
+    private fun checkUpdate() {
+        if (UPDATE_REPO.isBlank()) return
+        thread {
+            try {
+                val c = java.net.URL("https://api.github.com/repos/$UPDATE_REPO/releases/latest").openConnection() as java.net.HttpURLConnection
+                c.setRequestProperty("User-Agent", "TVLista")
+                c.connectTimeout = 8000; c.readTimeout = 8000
+                val j = org.json.JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                val v = j.optString("tag_name").filter { it.isDigit() }.toIntOrNull() ?: return@thread
+                val now = packageManager.getPackageInfo(packageName, 0).let { if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode.toInt() else @Suppress("DEPRECATION") it.versionCode }
+                val assets = j.optJSONArray("assets") ?: return@thread
+                var url = ""
+                for (i in 0 until assets.length()) { val a = assets.getJSONObject(i); if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url") }
+                if (v > now && url.isNotEmpty()) ui.post {
+                    if (mode == 1) AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
+                        .setMessage("È uscita una versione più nuova di TV Lista. Vuoi installarla ora?")
+                        .setPositiveButton("Installa") { _, _ -> downloadUpdate(url) }
+                        .setNegativeButton("Più tardi", null).show()
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun downloadUpdate(url: String) {
+        flash("Scarico l'aggiornamento…")
+        thread {
+            try {
+                val f = java.io.File(cacheDir, "tvlista-update.apk")
+                var u = url
+                var c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                var n = 0
+                while (c.responseCode in 300..399 && n++ < 5) {
+                    u = java.net.URL(java.net.URL(u), c.getHeaderField("Location")).toString()
+                    c = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                }
+                c.inputStream.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                ui.post {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fp", f)
+                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                }
+            } catch (_: Exception) { flash("Aggiornamento non riuscito") }
+        }
+    }
+
+    private fun showBrowse() {
+        checkUpdate()
+        mode = 1
+        loginView.visibility = View.GONE
+        browseView.visibility = View.VISIBLE
+        selectTab(tab)
+    }
+
+    private fun selectTab(t: Int) {
+        tab = t
+        backItems = null
+        tabViews.forEachIndexed { i, v -> v.isSelected = i == t }
+        items = emptyList(); itemList.adapter = ItemAdapter(items)
+        title.text = "Carico le categorie…"
+        val cached = catCache[t]
+        if (cached != null) { showCats(cached); return }
+        val x = xt ?: return
+        thread {
+            try {
+                val c = x.cats(t)
+                ui.post { catCache[t] = c; if (tab == t) showCats(c) }
+            } catch (_: Exception) { ui.post { title.text = "Impossibile caricare le categorie" } }
+        }
+    }
+
+    private fun showCats(c: List<Cat>) {
+        cats = listOf(Cat("__fav", "⭐ Preferiti")) + c
+        catList.adapter = CatAdapter(cats)
+        title.text = "Scegli una categoria  ·  ${c.size}"
+        catList.requestFocus()
+    }
+
+    private fun openCat(c: Cat) {
+        val x = xt ?: return
+        backItems = null
+        if (c.id == "__fav") { showItems(store.favs(tab), "⭐ Preferiti"); return }
+        title.text = "Carico “${c.name}”…"
+        val t = tab
+        thread {
+            try {
+                val l = x.items(t, c.id)
+                ui.post { if (tab == t) showItems(l, c.name) }
+            } catch (_: Exception) { ui.post { title.text = "Impossibile caricare ${c.name}" } }
+        }
+    }
+
+    private fun showItems(l: List<Item>, name: String) {
+        items = l; itemsTitle = name
+        itemList.adapter = ItemAdapter(l)
+        title.text = "$name  ·  ${l.size}" + if (l.isNotEmpty()) "   (tieni premuto OK = ⭐)" else ""
+        itemList.setSelection(0)
+        if (l.isNotEmpty()) itemList.requestFocus()
+    }
+
+    private fun toggleFav(i: Item) {
+        if (i.kind == EP) { flash("Gli episodi non si possono aggiungere ai preferiti"); return }
+        val on = store.toggleFav(i)
+        favKeys = store.favKeys()
+        flash(if (on) "⭐ Aggiunto ai preferiti" else "Tolto dai preferiti")
+    }
+
+    private fun isFav(i: Item) = "${i.kind}:${i.id}" in favKeys
+
+    private fun openItem(pos: Int) {
+        val it = items.getOrNull(pos) ?: return
+        if (it.kind == SERIE) {
+            val x = xt ?: return
+            title.text = "Carico gli episodi…"
+            thread {
+                try {
+                    val eps = x.episodes(it.id)
+                    ui.post {
+                        backItems = items; backTitle = itemsTitle
+                        showItems(eps, it.name)
+                    }
+                } catch (_: Exception) { ui.post { title.text = "Episodi non disponibili" } }
+            }
+        } else play(items, pos)
+    }
+
+    private fun askSearch() {
+        val et = EditText(this).apply { setSingleLine(); hint = "Nome da cercare" }
+        AlertDialog.Builder(this).setTitle("Cerca in " + listOf("Diretta", "Film", "Serie")[tab])
+            .setView(et)
+            .setPositiveButton("Cerca") { _, _ -> search(et.text.toString().trim()) }
+            .setNegativeButton("Annulla", null).show()
+    }
+
+    private fun search(q: String) {
+        if (q.length < 2) return
+        val x = xt ?: return
+        val t = tab
+        backItems = null
+        title.text = "Cerco “$q”…"
+        thread {
+            try {
+                val all = allCache[t] ?: x.items(t, null).also { allCache[t] = it }
+                val r = all.filter { it.name.contains(q, ignoreCase = true) }.take(400)
+                ui.post { if (tab == t) showItems(r, "Risultati per “$q”") }
+            } catch (_: Exception) { ui.post { title.text = "Ricerca non riuscita" } }
+        }
+    }
+
+    private inner class CatAdapter(val l: List<Cat>) : BaseAdapter() {
+        override fun getCount() = l.size
+        override fun getItem(p: Int) = l[p]
+        override fun getItemId(p: Int) = p.toLong()
+        override fun getView(p: Int, v: View?, parent: ViewGroup): View {
+            val t = (v as? TextView) ?: TextView(this@MainActivity).apply {
+                textSize = 20f; setTextColor(Color.WHITE); setPadding(dp(14), dp(12), dp(14), dp(12)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            t.text = l[p].name
+            return t
+        }
+    }
+
+    private inner class ItemAdapter(val l: List<Item>) : BaseAdapter() {
+        override fun getCount() = l.size
+        override fun getItem(p: Int) = l[p]
+        override fun getItemId(p: Int) = p.toLong()
+        override fun getView(p: Int, v: View?, parent: ViewGroup): View {
+            val row = (v as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                addView(ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(56), dp(56)))
+                addView(TextView(this@MainActivity).apply {
+                    textSize = 20f; setTextColor(Color.WHITE); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(14), 0, 0, 0)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            val it = l[p]
+            val seen = it.kind != LIVE && store.pos(it) > 30000
+            (row.getChildAt(1) as TextView).text = (if (isFav(it)) "⭐ " else "") + (if (seen) "▶ " else "") + it.name
+            val iv = row.getChildAt(0) as ImageView
+            if (it.kind == EP && it.icon.isBlank()) { iv.tag = null; iv.setImageDrawable(null) } else Img.load(it.icon, iv)
+            return row
+        }
+    }
+
+    // ---------- riproduzione ----------
+
+    private fun startUrl(url: String, startMs: Long = 0L) {
+        player.setMediaItem(MediaItem.fromUri(url), startMs)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private fun play(l: List<Item>, i: Int) {
+        val x = xt ?: return
+        if (i !in l.indices) return
+        if (idx in playing.indices && playing === l && idx != i) prevIdx = idx
+        saveProgress()
+        playing = l; idx = i; triedTs = false
+        val it = l[i]
+        mode = 2
+        browseView.visibility = View.GONE
+        root.requestFocus()
+        subs.setCues(emptyList())
+        player.playbackParameters = PlaybackParameters(speeds[speedIdx])
+        wait.text = "⏳ Carico…"; wait.visibility = View.VISIBLE
+        var start = 0L
+        if (it.kind != LIVE) {
+            val p = store.pos(it)
+            if (p > 30000) { start = p - 3000; flash("Riprendo da ${fmt(p)}") } else flash(it.name)
+        } else flash(it.name)
+        epgText = emptyList(); epgAt = 0
+        startUrl(x.url(it), start)
+        showOverlay(false)
+    }
+
+    private fun step(d: Int) {
+        if (playing.isEmpty()) return
+        play(playing, (idx + d + playing.size) % playing.size)
+    }
+
+    private fun backToPrev() {
+        if (prevIdx in playing.indices) play(playing, prevIdx) else flash("Nessun elemento precedente")
+    }
+
+    private fun saveProgress() {
+        val it = playing.getOrNull(idx) ?: return
+        if (it.kind == LIVE) return
+        val d = player.duration
+        val p = player.currentPosition
+        if (d > 0 && p > 30000) store.setPos(it, if (p > d - 60000) 0 else p)
+    }
+
+    private fun stopPlayback() {
+        saveProgress()
+        player.stop()
+        hideOverlay()
+        wait.visibility = View.GONE
+        subs.setCues(emptyList())
+        ui.removeCallbacks(sleepRun)
+        mode = 1
+        browseView.visibility = View.VISIBLE
+        (itemList.adapter as? BaseAdapter)?.notifyDataSetChanged()
+        itemList.requestFocus()
+        if (idx in items.indices) itemList.setSelection(idx)
+    }
+
+    private fun togglePause() {
+        if (player.playWhenReady) player.pause() else player.play()
+        refreshOverlay()
+    }
+
+    private fun fmt(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+    }
+
+    private fun seek(delta: Long) {
+        val d = player.duration
+        if (d <= 0 || d == C.TIME_UNSET) return
+        val to = (player.currentPosition + delta).coerceIn(0, d - 1000)
+        player.seekTo(to)
+        refreshOverlay()
+    }
+
+    // ---------- controlli sullo schermo ----------
+
+    private val hideOv = Runnable { hideOverlay() }
+
+    private fun armHide() {
+        ui.removeCallbacks(hideOv)
+        ui.postDelayed(hideOv, 7000)
+    }
+
+    private fun showOverlay(active: Boolean) {
+        refreshOverlay()
+        overlay.visibility = View.VISIBLE
+        armHide()
+        if (active) btnPlay.requestFocus()
+    }
+
+    private fun hideOverlay() {
+        ui.removeCallbacks(hideOv)
+        overlay.visibility = View.GONE
+        if (mode == 2) root.requestFocus()
+    }
+
+    private fun refreshOverlay() {
+        val cur = playing.getOrNull(idx) ?: return
+        val live = cur.kind == LIVE
+        ovTitle.text = cur.name
+        btnPlay.text = if (player.playWhenReady) "⏸" else "▶"
+        (seekBtns + extraSeek).forEach { it.visibility = if (live) View.GONE else View.VISIBLE }
+        ovBar.visibility = if (live) View.GONE else View.VISIBLE
+        ovTime.visibility = if (live) View.GONE else View.VISIBLE
+        btnFav.text = if (isFav(cur)) "★ Preferito" else "☆ Preferito"
+        btnFav.visibility = if (cur.kind == EP) View.GONE else View.VISIBLE
+        btnSpeed.text = "⚡ " + (if (speeds[speedIdx] % 1f == 0f) speeds[speedIdx].toInt().toString() else speeds[speedIdx].toString()) + "×"
+        btnFormat.text = "🖼 " + listOf("Adatta", "Riempi", "Zoom")[fitMode]
+        if (live) {
+            ovEpg.visibility = if (epgText.isEmpty()) View.GONE else View.VISIBLE
+            ovEpg.text = epgText.joinToString("\n")
+            if (System.currentTimeMillis() - epgAt > 120000) {
+                epgAt = System.currentTimeMillis()
+                val x = xt
+                if (x != null) thread {
+                    val e = x.epg(cur.id)
+                    ui.post { if (playing.getOrNull(idx) === cur) { epgText = e; ovEpg.visibility = if (e.isEmpty()) View.GONE else View.VISIBLE; ovEpg.text = e.joinToString("\n") } }
+                }
+            }
+        } else {
+            ovEpg.visibility = View.GONE
+            val d = player.duration
+            val pos = player.currentPosition
+            if (d > 0 && d != C.TIME_UNSET) {
+                ovBar.pos = (pos.toFloat() / d).coerceIn(0f, 1f)
+                ovBar.buf = (player.bufferedPosition.toFloat() / d).coerceIn(0f, 1f)
+                ovTime.text = "${fmt(pos)} / ${fmt(d)}   (−${fmt((d - pos).coerceAtLeast(0))})"
+            } else ovTime.text = ""
+            ovBar.invalidate()
+        }
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (mode == 2) {
+                if (overlay.visibility == View.VISIBLE) refreshOverlay()
+                if (++tick % 20 == 0) saveProgress()
+            }
+            ui.postDelayed(this, 500)
+        }
+    }
+
+    private fun cycleFit() {
+        fitMode = (fitMode + 1) % 3
+        aspect.resizeMode = when (fitMode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        refreshOverlay()
+    }
+
+    private fun chooseSpeed() {
+        val names = speeds.map { "${if (it % 1f == 0f) it.toInt().toString() else it.toString()}×" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Velocità").setSingleChoiceItems(names, speedIdx) { d, w ->
+            speedIdx = w
+            player.playbackParameters = PlaybackParameters(speeds[w])
+            d.dismiss(); refreshOverlay()
+        }.setOnDismissListener { armHide() }.show()
+    }
+
+    private fun trackName(f: androidx.media3.common.Format, n: Int): String {
+        val lang = f.language?.takeIf { it != "und" }?.let { Locale(it).getDisplayLanguage(Locale.ITALIAN).replaceFirstChar { c -> c.uppercase() } }
+        val parts = ArrayList<String>()
+        parts.add(f.label ?: lang ?: "Traccia $n")
+        if (f.label != null && lang != null) parts.add(lang)
+        if (f.channelCount > 0) parts.add(when (f.channelCount) { 1 -> "mono"; 2 -> "stereo"; 6 -> "5.1"; 8 -> "7.1"; else -> "${f.channelCount} canali" })
+        return parts.joinToString(" · ")
+    }
+
+    private fun chooseTrack(type: Int) {
+        val names = ArrayList<String>()
+        val acts = ArrayList<() -> Unit>()
+        var checked = -1
+        val params = player.trackSelectionParameters
+        if (type == C.TRACK_TYPE_TEXT) {
+            names.add("Nessuno")
+            acts.add { player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(type, true).build() }
+            if (params.disabledTrackTypes.contains(type) || player.currentTracks.groups.none { it.type == type && it.isSelected }) checked = 0
+        }
+        player.currentTracks.groups.filter { it.type == type }.forEach { g ->
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                if (g.isTrackSelected(i) && !params.disabledTrackTypes.contains(type)) checked = names.size
+                names.add(trackName(g.getTrackFormat(i), names.size + 1))
+                acts.add { player.trackSelectionParameters = params.buildUpon().setTrackTypeDisabled(type, false).setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build() }
+            }
+        }
+        if (names.isEmpty() || (type == C.TRACK_TYPE_TEXT && names.size == 1)) { flash(if (type == C.TRACK_TYPE_TEXT) "Nessun sottotitolo disponibile" else "Una sola traccia audio"); return }
+        AlertDialog.Builder(this).setTitle(if (type == C.TRACK_TYPE_AUDIO) "Audio" else "Sottotitoli")
+            .setSingleChoiceItems(names.toTypedArray(), checked) { d, w -> acts[w](); d.dismiss() }
+            .setOnDismissListener { armHide(); root.requestFocus() }.show()
+    }
+
+    private val sleepRun = Runnable { player.pause(); flash("Timer scaduto"); stopPlayback() }
+
+    private fun chooseSleep() {
+        val mins = intArrayOf(0, 15, 30, 45, 60, 90, 120)
+        val names = mins.map { if (it == 0) "Spento" else "$it minuti" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Spegni da solo dopo…").setItems(names) { _, w ->
+            ui.removeCallbacks(sleepRun)
+            if (mins[w] > 0) { ui.postDelayed(sleepRun, mins[w] * 60000L); flash("Timer: ${mins[w]} minuti") } else flash("Timer spento")
+        }.setOnDismissListener { armHide() }.show()
+    }
+
+    // ---------- tasti ----------
+
+    override fun onKeyDown(k: Int, e: KeyEvent): Boolean {
+        when (mode) {
+            2 -> {
+                val cur = playing.getOrNull(idx)
+                val live = cur?.kind == LIVE
+                if (overlay.visibility == View.VISIBLE && overlay.hasFocus()) {
+                    armHide()
+                    return if (k == KeyEvent.KEYCODE_BACK) { hideOverlay(); true } else super.onKeyDown(k, e)
+                }
+                return when (k) {
+                    KeyEvent.KEYCODE_BACK -> { if (overlay.visibility == View.VISIBLE) hideOverlay() else stopPlayback(); true }
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> { if (live) step(-1) else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> { if (live) step(1) else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { if (!live) { seek(if (e.repeatCount > 5) -60000 else -10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { if (!live) { seek(if (e.repeatCount > 5) 60000 else 10000); showOverlay(false) } else showOverlay(true); true }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> { showOverlay(true); true }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePause(); showOverlay(false); true }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); true }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); true }
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> { step(1); true }
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { step(-1); true }
+                    else -> super.onKeyDown(k, e)
+                }
+            }
+            1 -> if (k == KeyEvent.KEYCODE_BACK) {
+                val b = backItems
+                if (b != null) { backItems = null; showItems(b, backTitle) } else finish()
+                return true
+            }
+        }
+        return super.onKeyDown(k, e)
+    }
+
+    override fun onStop() { super.onStop(); saveProgress(); player.pause() }
+    override fun onStart() { super.onStart(); if (mode == 2) player.play() }
+    override fun onDestroy() { super.onDestroy(); ui.removeCallbacksAndMessages(null); player.release() }
+}
