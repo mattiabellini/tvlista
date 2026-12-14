@@ -10,3 +10,4 @@ Servono le "Origini sconosciute" abilitate per l'app che apre il file.
 ## Usare
 Al primo avvio inserisci indirizzo del server, nome utente e password, oppure inquadra il QR con il telefono (stessa rete Wi-Fi) e compila la pagina.
 L'app controlla da sola se c'è una versione più nuova.
+
