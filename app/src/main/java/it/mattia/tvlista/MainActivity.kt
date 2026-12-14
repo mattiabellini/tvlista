@@ -156,6 +156,10 @@ class MainActivity : Activity() {
     private lateinit var heroPlot: TextView
     private var heroFor: String = ""
     private val infoCache = HashMap<String, Info?>()
+    private lateinit var searchBox: EditText
+    private var searchRun: Runnable? = null
+    private var searchSeq = 0
+    private var askedUpdate = 0
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density * sc).toInt()
     private fun tsz(v: Float) = v * sc
@@ -383,7 +387,26 @@ class MainActivity : Activity() {
         val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) }
         tabViews.forEach { bar.addView(it, m) }
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        bar.addView(button("🔎 Cerca") { askSearch() }, m)
+        searchBox = field("🔎 Cerca ovunque", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
+            textSize = tsz(18f); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val q = s?.toString()?.trim() ?: ""
+                    searchRun?.let { r -> ui.removeCallbacks(r) }
+                    val r = Runnable { search(q) }
+                    searchRun = r
+                    ui.postDelayed(r, 350)
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+            setOnEditorActionListener { v, _, _ ->
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+                itemList.requestFocus(); true
+            }
+            setOnClickListener { (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
+        }
+        bar.addView(searchBox, LinearLayout.LayoutParams(dp(260), -2).apply { setMargins(0, 0, dp(10), 0) })
         bar.addView(button("⚙ Impostazioni") { showSettings() }, LinearLayout.LayoutParams(-2, -2))
         browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
@@ -659,11 +682,11 @@ class MainActivity : Activity() {
                 val assets = j.optJSONArray("assets") ?: return@thread
                 var url = ""
                 for (i in 0 until assets.length()) { val a = assets.getJSONObject(i); if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url") }
-                if (v > now && url.isNotEmpty()) ui.post {
-                    if (mode == 1) AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
+                if (v > now && v != askedUpdate && url.isNotEmpty()) ui.post {
+                    if (mode == 1) { askedUpdate = v; AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
                         .setMessage("È uscita una versione più nuova di TV Lista. Vuoi installarla ora?")
                         .setPositiveButton("Installa") { _, _ -> downloadUpdate(url) }
-                        .setNegativeButton("Più tardi", null).show()
+                        .setNegativeButton("Più tardi", null).show() }
                 }
             } catch (_: Exception) { }
         }
@@ -753,13 +776,13 @@ class MainActivity : Activity() {
         itemList.verticalSpacing = if (g) dp(10) else 0
     }
 
-    private fun showItems(l: List<Item>, name: String) {
+    private fun showItems(l: List<Item>, name: String, focus: Boolean = true) {
         items = l; itemsTitle = name
         setupGrid()
         itemList.adapter = ItemAdapter(l)
         title.text = "$name  ·  ${l.size}" + if (l.isNotEmpty()) "   (tieni premuto OK = ⭐)" else ""
         itemList.setSelection(0)
-        if (l.isNotEmpty()) itemList.requestFocus()
+        if (l.isNotEmpty() && focus) itemList.requestFocus()
     }
 
     private fun toggleFav(i: Item) {
@@ -792,26 +815,26 @@ class MainActivity : Activity() {
         } else play(items, pos)
     }
 
-    private fun askSearch() {
-        val et = EditText(this).apply { setSingleLine(); hint = "Nome da cercare" }
-        AlertDialog.Builder(this).setTitle("Cerca in " + listOf("Diretta", "Film", "Serie")[tab])
-            .setView(et)
-            .setPositiveButton("Cerca") { _, _ -> search(et.text.toString().trim()) }
-            .setNegativeButton("Annulla", null).show()
-    }
-
+    /** Ricerca mentre scrivi, su diretta, film e serie insieme. La tastiera resta aperta. */
     private fun search(q: String) {
-        if (q.length < 2) return
         val x = xt ?: return
-        val t = tab
+        val seq = ++searchSeq
+        if (q.length < 2) {
+            if (itemsTitle.startsWith("Risultati")) selectTab(tab)
+            return
+        }
         backItems = null
         title.text = "Cerco “$q”…"
         thread {
             try {
-                val all = allCache[t] ?: x.items(t, null).also { allCache[t] = it }
-                val r = all.filter { it.name.contains(q, ignoreCase = true) }.take(400)
-                ui.post { if (tab == t) showItems(r, "Risultati per “$q”") }
-            } catch (_: Exception) { ui.post { title.text = "Ricerca non riuscita" } }
+                val res = ArrayList<Item>()
+                for (t in listOf(LIVE, VOD, SERIE)) {
+                    val all = allCache[t] ?: x.items(t, null).also { allCache[t] = it }
+                    res += all.filter { it.name.contains(q, ignoreCase = true) }.take(150)
+                    if (seq != searchSeq) return@thread
+                }
+                ui.post { if (seq == searchSeq) showItems(res, "Risultati per “$q”", false) }
+            } catch (_: Exception) { ui.post { if (seq == searchSeq) title.text = "Ricerca non riuscita" } }
         }
     }
 
@@ -1168,9 +1191,11 @@ class MainActivity : Activity() {
                 if (overlay.visibility == View.VISIBLE) refreshOverlay()
                 if (++tick % 20 == 0) saveProgress()
             }
+            if (++updTick % 600 == 0 && mode == 1) checkUpdate()   // ogni 5 minuti
             ui.postDelayed(this, 500)
         }
     }
+    private var updTick = 0
 
     private fun applyFit() {
         aspect.resizeMode = when (fitMode) {
