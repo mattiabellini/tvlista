@@ -163,8 +163,18 @@ class MainActivity : Activity() {
     private var searchSeq = 0
     private var askedUpdate = 0
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density * sc).toInt()
-    private fun tsz(v: Float) = v * sc
+    /** Si adatta allo schermo: riferimento 960x540 dp; ingrandisce o rimpicciolisce tutto in proporzione (in base al lato più stretto). */
+    private val autoFit: Float by lazy {
+        val m = resources.displayMetrics
+        val w = maxOf(m.widthPixels, m.heightPixels) / m.density
+        val h = minOf(m.widthPixels, m.heightPixels) / m.density
+        minOf(w / 960f, h / 540f).coerceIn(0.6f, 1.6f)
+    }
+    /** Margine di sicurezza contro l'overscan: 4% della larghezza e 5% dell'altezza dello schermo reale, in pixel. */
+    private val safeX: Int by lazy { (resources.displayMetrics.widthPixels * 0.04f).toInt() }
+    private val safeY: Int by lazy { (resources.displayMetrics.heightPixels * 0.05f).toInt() }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density * sc * autoFit).toInt()
+    private fun tsz(v: Float) = v * sc * autoFit
 
     private val options = listOf(
         Opt("theme", "Tema", Themes.names, 0),
@@ -301,13 +311,14 @@ class MainActivity : Activity() {
     }
 
     /** Pulsante a pillola: colore del tema, si illumina e si ingrandisce un po' con il focus. */
-    private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
+    private fun button(text: String, hPad: Int = 22, onClick: () -> Unit) = TextView(this).apply {
         this.text = text
         textSize = tsz(18f)
         typeface = medium()
         setTextColor(th.text)
         gravity = Gravity.CENTER
-        setPadding(dp(22), dp(10), dp(22), dp(10))
+        setSingleLine()
+        setPadding(dp(hPad), dp(10), dp(hPad), dp(10))
         background = focusBg(th.surface, th.accent, dp(24).toFloat(), th.accent.withAlpha(0x66))
         isFocusable = true
         isClickable = true
@@ -344,7 +355,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(th.bg, th.bg2))
-            setPadding(dp(80), dp(30), dp(80), dp(30))
+            setPadding(maxOf(dp(80), safeX), maxOf(dp(30), safeY), maxOf(dp(80), safeX), maxOf(dp(30), safeY))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
         left.addView(TextView(this).apply { text = "📺 Extra TV"; textSize = tsz(36f); typeface = bold(); setTextColor(th.text) })
@@ -380,16 +391,16 @@ class MainActivity : Activity() {
         browseView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(th.bg, th.bg2))
-            setPadding(dp(24), dp(14), dp(24), dp(14))
+            // margine di sicurezza: le TV vecchie tagliano i bordi dell'immagine (overscan)
+            setPadding(safeX, safeY, safeX, safeY)
         }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val bar =LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val names = listOf("📺 Diretta" to LIVE, "🎬 Film" to VOD, "📚 Serie" to SERIE)
         bar.addView(TextView(this).apply { text = "EXTRA"; textSize = tsz(26f); typeface = bold(); setTextColor(th.accent); setPadding(0, 0, dp(6), 0) })
         bar.addView(TextView(this).apply { text = "TV"; textSize = tsz(26f); typeface = light(); setTextColor(th.text); setPadding(0, 0, dp(26), 0) })
-        tabViews = names.map { (n, t) -> button(n) { selectTab(t) } }
-        val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) }
+        tabViews = names.map { (n, t) -> button(n, 16) { selectTab(t) } }
+        val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(8), 0) }
         tabViews.forEach { bar.addView(it, m) }
-        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         searchBox = field("🔎 Cerca ovunque", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS).apply {
             textSize = tsz(18f); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             addTextChangedListener(object : android.text.TextWatcher {
@@ -409,8 +420,10 @@ class MainActivity : Activity() {
             }
             setOnClickListener { (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
         }
-        bar.addView(searchBox, LinearLayout.LayoutParams(dp(260), -2).apply { setMargins(0, 0, dp(10), 0) })
-        bar.addView(button("⚙ Impostazioni") { showSettings() }, LinearLayout.LayoutParams(-2, -2))
+        // la ricerca occupa lo spazio che resta (mai più largo dello schermo), così Impostazioni non esce mai
+        searchBox.minWidth = dp(120); searchBox.maxWidth = dp(320); searchBox.maxLines = 1
+        bar.addView(searchBox, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(8), 0, dp(8), 0) })
+        bar.addView(button("⚙ Impostazioni", 16) { showSettings() }, LinearLayout.LayoutParams(-2, -2))
         browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
         title = TextView(this).apply { textSize = tsz(16f); typeface = medium(); setTextColor(th.accent); setPadding(dp(4), dp(8), 0, dp(6)) }
@@ -492,7 +505,7 @@ class MainActivity : Activity() {
         browseView.visibility = View.GONE
         loginView.visibility = View.GONE
         settingsView.visibility = View.VISIBLE
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(120), dp(24), dp(120), dp(24)) }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(maxOf(dp(120), safeX), maxOf(dp(24), safeY), maxOf(dp(120), safeX), maxOf(dp(24), safeY)) }
         col.addView(TextView(this).apply { text = "⚙ Impostazioni"; textSize = tsz(30f); typeface = bold(); setTextColor(th.text); setPadding(0, 0, 0, dp(6)) })
         col.addView(TextView(this).apply { text = "Premi OK su una voce per cambiare valore. Indietro per tornare."; textSize = tsz(15f); setTextColor(th.dim); setPadding(0, 0, 0, dp(14)) })
         val lp = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) }
@@ -564,7 +577,7 @@ class MainActivity : Activity() {
             val base = intArrayOf(0x000000, 0x0F1B3D, 0x2A2A2E, 0x2B1245)[opt("ovcolor").coerceIn(0, 3)]
             val alpha = (opt("ovalpha").coerceIn(0, 10) * 255 / 10)
             setBackgroundColor((alpha shl 24) or base)
-            setPadding(dp(40), dp(18), dp(40), dp(18))
+            setPadding(maxOf(dp(40), safeX), dp(18), maxOf(dp(40), safeX), maxOf(dp(18), safeY))
             visibility = View.GONE
         }
         // Ombra sul testo: resta leggibile anche con lo sfondo molto trasparente.
