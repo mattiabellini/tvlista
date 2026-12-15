@@ -171,8 +171,7 @@ class MainActivity : Activity() {
         Opt("hero", "Dettagli del film o della serie in alto", listOf("No", "Sì"), 1),
         Opt("adult", "Contenuti per adulti", listOf("Nascosti", "Visibili"), 0),
         Opt("scale", "Dimensione di testi e pulsanti", listOf("Molto piccola", "Piccola", "Normale", "Grande"), 2),
-        Opt("view_live", "Diretta: visualizzazione", listOf("Elenco", "Griglia"), 1),
-        Opt("view_vod", "Film e serie: visualizzazione", listOf("Elenco", "Griglia"), 1),
+        Opt("view_vod", "Visualizzazione (diretta, film e serie)", listOf("Elenco", "Griglia"), 1),
         Opt("thumb", "Dimensione delle anteprime in griglia", listOf("Piccole", "Medie", "Grandi"), 1),
         Opt("preview", "Anteprima video dei canali (un clic = piccola, due = schermo intero)", listOf("No", "Sì"), 1),
         Opt("resume", "Riprendi film ed episodi da dove eri", listOf("No", "Sì"), 1),
@@ -528,7 +527,7 @@ class MainActivity : Activity() {
     }
 
     /** Impostazioni che cambiano l'aspetto dell'interfaccia: si applicano quando chiudi la pagina. */
-    private val needsReload = setOf("theme", "hero", "adult", "scale", "view_live", "view_vod", "thumb", "ovcolor", "ovalpha", "lang")
+    private val needsReload = setOf("theme", "hero", "adult", "scale", "view_vod", "thumb", "ovcolor", "ovalpha", "lang")
     private var settingsDirty = false
 
     private fun closeSettings() {
@@ -793,7 +792,7 @@ class MainActivity : Activity() {
     }
 
     private fun gridCols(): Int {
-        val view = opt(if (tab == LIVE) "view_live" else "view_vod")
+        val view = opt("view_vod")
         if (view == 0) return 1
         return intArrayOf(8, 6, 4)[opt("thumb").coerceIn(0, 2)]
     }
