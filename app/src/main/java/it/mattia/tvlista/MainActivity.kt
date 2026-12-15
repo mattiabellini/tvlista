@@ -510,6 +510,7 @@ class MainActivity : Activity() {
             col.addView(b, lp)
             if (first == null) first = b
         }
+        col.addView(button("🔄 Controlla aggiornamenti") { checkUpdate(true) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
         col.addView(button("⎋ Cambia account / Esci") {
             player.stop(); previewItem = null
             store.clear(); keepXt = null; xt = null
@@ -676,8 +677,9 @@ class MainActivity : Activity() {
     // ---------- elenco ----------
 
     /** Controlla su GitHub se c'è una versione più nuova e, se l'utente vuole, la scarica e la installa. */
-    private fun checkUpdate() {
+    private fun checkUpdate(manual: Boolean = false) {
         if (UPDATE_REPO.isBlank()) return
+        if (manual) flash("Controllo gli aggiornamenti…")
         thread {
             try {
                 val c = java.net.URL("https://api.github.com/repos/$UPDATE_REPO/releases/latest").openConnection() as java.net.HttpURLConnection
@@ -689,13 +691,14 @@ class MainActivity : Activity() {
                 val assets = j.optJSONArray("assets") ?: return@thread
                 var url = ""
                 for (i in 0 until assets.length()) { val a = assets.getJSONObject(i); if (a.optString("name").endsWith(".apk")) url = a.optString("browser_download_url") }
-                if (v > now && v != askedUpdate && url.isNotEmpty()) ui.post {
-                    if (mode == 1) { askedUpdate = v; AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
+                if (manual && !(v > now && url.isNotEmpty())) { flash("✅ Sei aggiornato"); return@thread }
+                if (v > now && (manual || v != askedUpdate) && url.isNotEmpty()) ui.post {
+                    if (mode == 1 || manual) { askedUpdate = v; AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
                         .setMessage("È uscita una versione più nuova di TV Lista. Vuoi installarla ora?")
                         .setPositiveButton("Installa") { _, _ -> downloadUpdate(url) }
                         .setNegativeButton("Più tardi", null).show() }
                 }
-            } catch (_: Exception) { }
+            } catch (_: Exception) { if (manual) flash("Non riesco a controllare: rete assente?") }
         }
     }
 
