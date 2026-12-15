@@ -347,7 +347,7 @@ class MainActivity : Activity() {
             setPadding(dp(80), dp(30), dp(80), dp(30))
         }
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        left.addView(TextView(this).apply { text = "📺 TV Lista"; textSize = tsz(36f); typeface = bold(); setTextColor(th.text) })
+        left.addView(TextView(this).apply { text = "📺 Extra TV"; textSize = tsz(36f); typeface = bold(); setTextColor(th.text) })
         left.addView(TextView(this).apply {
             text = "Inserisci i dati del tuo servizio"; textSize = tsz(18f); setTextColor(th.dim)
             setPadding(0, dp(4), 0, dp(14))
@@ -384,8 +384,8 @@ class MainActivity : Activity() {
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val names = listOf("📺 Diretta" to LIVE, "🎬 Film" to VOD, "📚 Serie" to SERIE)
-        bar.addView(TextView(this).apply { text = "TV"; textSize = tsz(26f); typeface = bold(); setTextColor(th.accent); setPadding(0, 0, dp(2), 0) })
-        bar.addView(TextView(this).apply { text = "Lista"; textSize = tsz(26f); typeface = light(); setTextColor(th.text); setPadding(0, 0, dp(26), 0) })
+        bar.addView(TextView(this).apply { text = "EXTRA"; textSize = tsz(26f); typeface = bold(); setTextColor(th.accent); setPadding(0, 0, dp(6), 0) })
+        bar.addView(TextView(this).apply { text = "TV"; textSize = tsz(26f); typeface = light(); setTextColor(th.text); setPadding(0, 0, dp(26), 0) })
         tabViews = names.map { (n, t) -> button(n) { selectTab(t) } }
         val m = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) }
         tabViews.forEach { bar.addView(it, m) }
@@ -520,7 +520,7 @@ class MainActivity : Activity() {
         }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
         col.addView(TextView(this).apply {
             val v = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }
-            text = "TV Lista $v"; textSize = tsz(14f); setTextColor(th.dim); setPadding(0, dp(14), 0, 0)
+            text = "Extra TV $v"; textSize = tsz(14f); setTextColor(th.dim); setPadding(0, dp(14), 0, 0)
         })
         settingsView.removeAllViews()
         settingsView.addView(col)
@@ -694,7 +694,7 @@ class MainActivity : Activity() {
                 if (manual && !(v > now && url.isNotEmpty())) { flash("✅ Sei aggiornato"); return@thread }
                 if (v > now && (manual || v != askedUpdate) && url.isNotEmpty()) ui.post {
                     if (mode == 1 || manual) { askedUpdate = v; AlertDialog.Builder(this).setTitle("Aggiornamento disponibile")
-                        .setMessage("È uscita una versione più nuova di TV Lista. Vuoi installarla ora?")
+                        .setMessage("È uscita una versione più nuova di Extra TV. Vuoi installarla ora?")
                         .setPositiveButton("Installa") { _, _ -> downloadUpdate(url) }
                         .setNegativeButton("Più tardi", null).show() }
                 }
