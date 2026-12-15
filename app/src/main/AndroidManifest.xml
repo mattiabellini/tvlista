@@ -10,6 +10,12 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <queries>
+        <package android:name="ch.protonvpn.android" />
+        <package android:name="com.cloudflare.onedotonedotonedotone" />
+        <package android:name="com.wireguard.android" />
+    </queries>
+
     <application
         android:largeHeap="true"
         android:allowBackup="false"

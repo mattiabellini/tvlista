@@ -3,6 +3,8 @@ package it.mattia.tvlista
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -523,6 +525,7 @@ class MainActivity : Activity() {
             col.addView(b, lp)
             if (first == null) first = b
         }
+        col.addView(button("🛡 VPN gratuita (Proton VPN / WARP)") { openVpn() }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
         col.addView(button("🔄 Controlla aggiornamenti") { checkUpdate(true) }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }, lp)
         col.addView(button("⎋ Cambia account / Esci") {
             player.stop(); previewItem = null
@@ -538,6 +541,28 @@ class MainActivity : Activity() {
         settingsView.removeAllViews()
         settingsView.addView(col)
         first?.requestFocus()
+    }
+
+    /** Apre una VPN gratuita già installata (Proton VPN, poi Cloudflare WARP); se non c'è, apre il suo negozio o le impostazioni VPN di Android. */
+    private fun openVpn() {
+        val apps = listOf("ch.protonvpn.android", "com.cloudflare.onedotonedotonedotone")
+        for (pkg in apps) {
+            val i = packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
+            if (i != null) { try { startActivity(i); return } catch (_: Exception) {} }
+        }
+        val tries = listOf(
+            Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=ch.protonvpn.android")),
+            Intent(android.provider.Settings.ACTION_VPN_SETTINGS)
+        )
+        for (i in tries) { try { startActivity(i); flash("Installa Proton VPN (gratis), poi riapri da qui"); return } catch (_: Exception) {} }
+        flash("Nessuna VPN trovata: installa Proton VPN dal Play Store o con Downloader")
+    }
+
+    /** Servizi noti (Sky, DAZN…): nelle categorie vengono prima, poi i generi. */
+    private val serviceWords = listOf("sky", "dazn", "netflix", "prime", "amazon", "disney", "now", "infinity", "mediaset", "paramount", "apple", "hbo", "discovery", "eurosport", "raiplay", "rai", "la7", "tim", "mubi", "rakuten", "pluto", "sportitalia", "canal")
+    private fun serviceRank(name: String): Int {
+        val n = name.lowercase()
+        return serviceWords.indexOfFirst { Regex("\\b" + Regex.escape(it) + "\\b").containsMatchIn(n) }
     }
 
     /** Impostazioni che cambiano l'aspetto dell'interfaccia: si applicano quando chiudi la pagina. */
@@ -766,11 +791,21 @@ class MainActivity : Activity() {
     }
 
     private fun showCats(c: List<Cat>) {
-        cats = listOf(Cat("__fav", "⭐ Preferiti")) + c
+        val (svc, gen) = c.partition { serviceRank(it.name) >= 0 }
+        val services = svc.sortedBy { serviceRank(it.name) }   // sortedBy è stabile: l'ordine interno resta
+        cats = listOf(Cat("__fav", "⭐ Preferiti")) + services + gen
         catList.adapter = CatAdapter(cats)
         chipRow.removeAllViews()
         var firstChip: View? = null
-        cats.forEach { cat ->
+        fun label(t: String) {
+            chipRow.addView(TextView(this).apply {
+                text = t; textSize = tsz(13f); typeface = bold(); setTextColor(th.accent); setSingleLine()
+                setPadding(dp(10), 0, dp(10), 0); gravity = Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(-2, -1))
+        }
+        cats.forEachIndexed { idx, cat ->
+            if (idx == 1 && services.isNotEmpty()) label("SERVIZI")
+            if (idx == 1 + services.size && gen.isNotEmpty()) label("GENERI")
             val chip = TextView(this).apply {
                 text = cat.name; textSize = tsz(16f); typeface = medium(); setSingleLine(); maxWidth = dp(260)
                 ellipsize = android.text.TextUtils.TruncateAt.END
