@@ -10,6 +10,9 @@ import kotlin.concurrent.thread
 class Web(private val store: Store, var onLogin: (String, String, String) -> Unit) {
     val port = 8080
 
+    /** Testo scritto dal telefono nella ricerca. */
+    var onSearch: (String) -> Unit = { }
+
     private var started = false
 
     fun start() {
@@ -60,7 +63,10 @@ class Web(private val store: Store, var onLogin: (String, String, String) -> Uni
                 URLDecoder.decode(it.substringBefore("="), "UTF-8") to URLDecoder.decode(it.substringAfter("="), "UTF-8")
             }
             val out = s.getOutputStream()
-            if (req.startsWith("POST")) {
+            if (req.startsWith("POST /search")) {
+                onSearch(form["q"] ?: "")
+                out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray())
+            } else if (req.startsWith("POST")) {
                 val srv = form["server"]?.trim() ?: ""
                 val usr = form["user"]?.trim() ?: ""
                 val pwd = form["pass"] ?: ""
@@ -84,7 +90,9 @@ body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;
 h1{font-size:24px}label{display:block;margin-top:14px;color:#38bdf8;font-size:14px}
 input{width:100%;box-sizing:border-box;padding:14px;border-radius:10px;border:0;font-size:16px;margin:6px 0}
 button{background:#38bdf8;color:#0f172a;border:0;border-radius:10px;padding:14px 18px;font-size:16px;font-weight:600;margin-top:18px;width:100%}
-</style></head><body><h1>📺 Extra TV</h1>${if (ok) "<div class=\"ok\">✅ Inviato alla TV: sta effettuando l'accesso.</div>" else ""}<p>Scrivi qui i dati del tuo servizio: la TV effettua l'accesso da sola. Puoi anche incollare il link completo (get.php o m3u) nel primo campo e lasciare gli altri vuoti.</p>
+</style></head><body><h1>📺 Extra TV</h1>${if (ok) "<div class=\"ok\">✅ Inviato alla TV: sta effettuando l'accesso.</div>" else ""}<label>🔎 Cerca sulla TV (scrivi e compare subito)</label>
+<input id="q" placeholder="Nome canale, film o serie" autocapitalize="off" autocorrect="off" autocomplete="off" oninput="clearTimeout(window.t);var v=this.value;window.t=setTimeout(function(){fetch('/search',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'q='+encodeURIComponent(v)})},300)">
+<p>Scrivi qui i dati del tuo servizio: la TV effettua l'accesso da sola. Puoi anche incollare il link completo (get.php o m3u) nel primo campo e lasciare gli altri vuoti.</p>
 <form method="post" action="/login">
 <label>Indirizzo del server o link completo</label><input name="server" value="${esc(store.server)}" placeholder="http://esempio.com:8080" autocapitalize="off" autocorrect="off">
 <label>Nome utente</label><input name="user" value="${esc(store.user)}" autocapitalize="off" autocorrect="off">

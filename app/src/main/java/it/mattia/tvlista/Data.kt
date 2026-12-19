@@ -225,6 +225,22 @@ class Xtream(server: String, val user: String, val pass: String) {
         }
     } catch (_: Exception) { null }
 
+    private val minCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Durata in minuti di un film (dal server, una richiesta; null se non indicata). */
+    fun vodMinutes(id: String): Int? {
+        minCache[id]?.let { return if (it < 0) null else it }
+        val m: Int? = try {
+            val i = JSONObject(get("get_vod_info", "&vod_id=$id", ttl = TTL)).optJSONObject("info")
+            val secs = i?.optString("duration_secs")?.toIntOrNull() ?: 0
+            if (secs > 0) secs / 60 else {
+                val p = (i?.optString("duration") ?: "").split(":").mapNotNull { it.trim().toIntOrNull() }
+                if (p.size == 3) p[0] * 60 + p[1] else null
+            }
+        } catch (_: Exception) { null }
+        minCache[id] = m ?: -1
+        return m
+    }
+
     fun episodes(seriesId: String): List<Item> {
         val j = JSONObject(get("get_series_info", "&series_id=$seriesId", ttl = TTL))
         val out = ArrayList<Item>()

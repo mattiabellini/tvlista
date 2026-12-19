@@ -19,6 +19,7 @@ import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -144,6 +145,11 @@ class MainActivity : Activity() {
     private var triedTs = false
     private val catCache = HashMap<Int, List<Cat>>()
     private val allCache = HashMap<Int, List<Item>>()
+    private val catItemsCache = HashMap<String, List<Item>>()
+    private var curCat: Cat? = null
+    private var durMode = 0
+    private lateinit var durBtn: TextView
+    private val durNames = listOf("⏱ Durata", "⏱ Fino a 90 min", "⏱ 90–120 min", "⏱ Oltre 120 min")
     private var favKeys = setOf<String>()
     private var fitMode = 0
     private var speedIdx = 2
@@ -286,6 +292,7 @@ class MainActivity : Activity() {
 
         web = webInst ?: Web(store) { _, _, _ -> }.also { webInst = it }
         web.onLogin = { s, u, p -> ui.post { etServer.setText(s); etUser.setText(u); etPass.setText(p); doLogin() } }
+        web.onSearch = { q -> ui.post { if (::searchBox.isInitialized) searchBox.setText(q) } }
         web.start()
         ui.post(ticker)
 
@@ -421,11 +428,20 @@ class MainActivity : Activity() {
                 itemList.requestFocus(); true
             }
             setOnClickListener { (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showSoftInput(this, 0) }
+            setOnFocusChangeListener { _, has ->
+                if (has && text.isNullOrEmpty()) title.text = "📱 Scrivi dal telefono (stesso Wi-Fi): http://${localIp()}:8080"
+            }
         }
         // la ricerca occupa lo spazio che resta (mai più largo dello schermo), così Impostazioni non esce mai
         searchBox.minWidth = dp(120); searchBox.maxWidth = dp(320); searchBox.maxLines = 1
         bar.addView(searchBox, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(8), 0, dp(8), 0) })
-        bar.addView(button("⚙ Impostazioni", 16) { showSettings() }, LinearLayout.LayoutParams(-2, -2))
+        durBtn = button(durNames[0], 12) {
+            durMode = (durMode + 1) % durNames.size
+            durBtn.text = durNames[durMode]
+            search(searchBox.text.toString().trim())
+        }
+        bar.addView(durBtn, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(button("⚙ Impostazioni", 16) { showSettings() }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
         browseView.addView(bar, LinearLayout.LayoutParams(-1, -2))
 
         title = TextView(this).apply { textSize = tsz(16f); typeface = medium(); setTextColor(th.accent); setPadding(dp(4), dp(8), 0, dp(6)) }
@@ -703,7 +719,7 @@ class MainActivity : Activity() {
                     x.adult = opt("adult") == 1
                     xt = x; keepXt = x
                     store.server = x.base; store.user = usr; store.pass = pwd
-                    catCache.clear(); allCache.clear()
+                    catCache.clear(); allCache.clear(); catItemsCache.clear()
                     showBrowse(true)
                     // Prepara in anticipo le categorie, così le schede si aprono subito.
                     thread { try { x.cats(VOD); x.cats(SERIE); x.cats(LIVE) } catch (_: Exception) { } }
@@ -774,7 +790,8 @@ class MainActivity : Activity() {
     }
 
     private fun selectTab(t: Int) {
-        tab = t
+        tab = t; curCat = null
+        if (::searchBox.isInitialized) searchBox.hint = "🔎 Cerca ovunque"
         backItems = null
         tabViews.forEachIndexed { i, v -> v.isSelected = i == t }
         items = emptyList(); setupGrid(); itemList.adapter = ItemAdapter(items)
@@ -830,7 +847,8 @@ class MainActivity : Activity() {
     }
     private fun openCat(c: Cat) {
         val x = xt ?: return
-        backItems = null
+        backItems = null; curCat = if (c.id == "__fav") null else c
+        searchBox.hint = if (curCat != null) "🔎 Cerca in ${c.name}" else "🔎 Cerca ovunque"
         if (c.id == "__fav") { showItems(store.favs(tab), "⭐ Preferiti"); return }
         title.text = "Carico “${c.name}”…"
         val t = tab
@@ -898,21 +916,48 @@ class MainActivity : Activity() {
     private fun search(q: String) {
         val x = xt ?: return
         val seq = ++searchSeq
-        if (q.length < 2) {
-            if (itemsTitle.startsWith("Risultati")) selectTab(tab)
+        if (q.length < 2 && durMode == 0) {
+            if (itemsTitle.startsWith("Risultati")) { val c = curCat; if (c != null) openCat(c) else selectTab(tab) }
             return
         }
         backItems = null
-        title.text = "Cerco “$q”…"
+        val cat = curCat
+        val scope = if (cat != null) "in “${cat.name}”" else "ovunque"
+        title.text = "Cerco “$q” $scope…"
+        val t0 = tab
+        val dm = durMode
         thread {
             try {
-                val res = ArrayList<Item>()
-                for (t in listOf(LIVE, VOD, SERIE)) {
-                    val all = allCache[t] ?: x.items(t, null).also { allCache[t] = it }
-                    res += all.filter { it.name.contains(q, ignoreCase = true) }.take(150)
+                // Dentro una categoria si cerca solo lì; altrimenti su diretta, film e serie insieme.
+                val pools: List<List<Item>> = if (cat != null) {
+                    listOf(catItemsCache["$t0:${cat.id}"] ?: x.items(t0, cat.id).also { catItemsCache["$t0:${cat.id}"] = it })
+                } else listOf(LIVE, VOD, SERIE).map { t -> allCache[t] ?: x.items(t, null).also { allCache[t] = it } }
+                var res = ArrayList<Item>()
+                for (all in pools) {
+                    res += all.filter { q.length < 2 || it.name.contains(q, ignoreCase = true) }.take(if (dm == 0) 150 else 400)
                     if (seq != searchSeq) return@thread
                 }
-                ui.post { if (seq == searchSeq) showItems(res, "Risultati per “$q”", false) }
+                if (dm != 0) {
+                    // La durata non è nell'elenco: la chiedo al server film per film (solo sui film trovati), 6 alla volta.
+                    val films = res.filter { it.kind == VOD }.take(300)
+                    val ok = java.util.Collections.synchronizedList(ArrayList<Item>())
+                    var done = 0
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+                    for (f in films) pool.execute {
+                        if (seq == searchSeq) {
+                            val m = x.vodMinutes(f.id)
+                            if (m != null && (dm == 1 && m <= 90 || dm == 2 && m in 91..120 || dm == 3 && m > 120)) ok.add(f)
+                        }
+                        val n = synchronized(ok) { ++done }
+                        if (n % 10 == 0) ui.post { if (seq == searchSeq) title.text = "Cerco ${durNames[dm].drop(2)}… $n/${films.size}" }
+                    }
+                    pool.shutdown(); pool.awaitTermination(3, java.util.concurrent.TimeUnit.MINUTES)
+                    if (seq != searchSeq) return@thread
+                    val order = films.withIndex().associate { it.value.id to it.index }
+                    res = ArrayList(ok.sortedBy { order[it.id] ?: 0 })
+                }
+                val label = "Risultati" + (if (q.length >= 2) " per “$q”" else "") + (if (dm != 0) " · ${durNames[dm].drop(2)}" else "") + (if (cat != null) " · ${cat.name}" else "")
+                ui.post { if (seq == searchSeq) showItems(res, label, false) }
             } catch (_: Throwable) { ui.post { if (seq == searchSeq) title.text = "Ricerca non riuscita" } }
         }
     }
@@ -1381,6 +1426,33 @@ class MainActivity : Activity() {
             }
         }
         return super.onKeyDown(k, e)
+    }
+
+    // ---------- tocco (telefono e tablet) ----------
+
+    private var tx = 0f
+    private var ty = 0f
+
+    /** Sul video: tocco = mostra/nasconde i controlli; scorri su/giù = cambia canale (diretta); scorri di lato = ±10 s. */
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (mode != 2) return super.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { tx = e.x; ty = e.y; return true }
+            MotionEvent.ACTION_UP -> {
+                val dx = e.x - tx
+                val dy = e.y - ty
+                val min = 60 * resources.displayMetrics.density
+                val live = playing.getOrNull(idx)?.kind == LIVE
+                when {
+                    Math.abs(dx) < min && Math.abs(dy) < min ->
+                        if (overlay.visibility == View.VISIBLE) hideOverlay() else showOverlay(false)
+                    Math.abs(dy) > Math.abs(dx) -> if (live) step(if (dy < 0) 1 else -1) else showOverlay(false)
+                    !live || seekable() -> { seek(if (dx > 0) 10000 else -10000); showOverlay(false) }
+                }
+                return true
+            }
+        }
+        return true
     }
 
     override fun onStop() { super.onStop(); saveProgress(); player.pause() }
