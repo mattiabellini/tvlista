@@ -146,6 +146,19 @@ class MainActivity : Activity() {
     private val catCache = HashMap<Int, List<Cat>>()
     private val allCache = HashMap<Int, List<Item>>()
     private val catItemsCache = HashMap<String, List<Item>>()
+    private var cacheStamp = System.currentTimeMillis()
+
+    /** Dopo 2 ore le liste in memoria sono considerate vecchie: alla prossima apertura si riscaricano dal fornitore. */
+    private fun scadiCache() {
+        if (System.currentTimeMillis() - cacheStamp > 2 * 3600_000L) {
+            catCache.clear(); allCache.clear(); catItemsCache.clear()
+            cacheStamp = System.currentTimeMillis()
+        }
+    }
+
+    private val aggiornaLista = object : Runnable {
+        override fun run() { scadiCache(); ui.postDelayed(this, 30 * 60_000L) }
+    }
     private var curCat: Cat? = null
     private var durMode = 0
     private lateinit var durBtn: TextView
@@ -719,7 +732,7 @@ class MainActivity : Activity() {
                     x.adult = opt("adult") == 1
                     xt = x; keepXt = x
                     store.server = x.base; store.user = usr; store.pass = pwd
-                    catCache.clear(); allCache.clear(); catItemsCache.clear()
+                    catCache.clear(); allCache.clear(); catItemsCache.clear(); cacheStamp = System.currentTimeMillis()
                     showBrowse(true)
                     // Prepara in anticipo le categorie, così le schede si aprono subito.
                     thread { try { x.cats(VOD); x.cats(SERIE); x.cats(LIVE) } catch (_: Exception) { } }
@@ -1456,7 +1469,12 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() { super.onStop(); saveProgress(); player.pause() }
-    override fun onStart() { super.onStart(); if (mode == 2 || previewItem != null) player.play() }
+    override fun onStart() {
+        super.onStart()
+        scadiCache()
+        ui.removeCallbacks(aggiornaLista); ui.postDelayed(aggiornaLista, 30 * 60_000L)
+        if (mode == 2 || previewItem != null) player.play()
+    }
     override fun onDestroy() { super.onDestroy(); ui.removeCallbacksAndMessages(null); player.release() }
 }
 
