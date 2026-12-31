@@ -858,9 +858,9 @@ class MainActivity : Activity() {
         title.text = "Scegli una categoria  ·  ${cats.size - 1}"
         firstChip?.requestFocus()
     }
-    /** Elenco di una categoria; per quelle aggiunte dall'app si filtra l'elenco completo dei film. */
+    /** Elenco di una categoria; per quelle aggiunte dall'app si filtrano poche categorie del fornitore. */
     private fun catItems(x: Xtream, t: Int, c: Cat): List<Item> =
-        if (Attori.isVirtual(c)) Attori.pick(c, allCache[t] ?: x.items(t, null).also { allCache[t] = it })
+        if (Attori.isVirtual(c)) Attori.pick(c, x.cats(t).filter { it.name in Attori.sources }.flatMap { x.items(t, it.id) })
         else x.items(t, c.id)
 
     private fun openCat(c: Cat) {

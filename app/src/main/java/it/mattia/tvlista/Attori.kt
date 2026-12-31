@@ -34,6 +34,12 @@ object Attori {
             .replace(Regex("\\p{Mn}+"), "").lowercase()
             .split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.joinToString(" ")
 
+    /**
+     * Categorie del fornitore in cui stanno questi film. Si leggono solo queste: l'elenco completo
+     * (quasi 100.000 voci) fa chiudere l'app sulle TV.
+     */
+    val sources = listOf("Anni '60", "Anni '70")
+
     fun isVirtual(c: Cat) = c.id.startsWith(PREFIX)
 
     /** Mette i nuovi nomi in ordine alfabetico tra gli attori del fornitore (da "Adam Sandler" fino alle regie). */
@@ -50,7 +56,7 @@ object Attori {
         return out
     }
 
-    /** I film dell'attore presi dall'elenco completo, una sola volta ciascuno. */
+    /** I film dell'attore presi dall'elenco dato, una sola volta ciascuno. */
     fun pick(c: Cat, all: List<Item>): List<Item> {
         val wanted = film[c.name].orEmpty().map {
             norm(it.substringBefore('|')) to it.substringAfter('|', "")
