@@ -823,7 +823,7 @@ class MainActivity : Activity() {
     private fun showCats(c: List<Cat>) {
         val (svc, gen) = c.partition { serviceRank(it.name) >= 0 }
         val services = svc.sortedBy { serviceRank(it.name) }   // sortedBy è stabile: l'ordine interno resta
-        cats = listOf(Cat("__fav", "⭐ Preferiti")) + services + gen
+        cats = listOf(Cat("__fav", "⭐ Preferiti")) + services + if (tab == VOD) Attori.addTo(gen) else gen
         catList.adapter = CatAdapter(cats)
         chipRow.removeAllViews()
         var firstChip: View? = null
@@ -855,9 +855,14 @@ class MainActivity : Activity() {
             if (firstChip == null) firstChip = chip
             chipRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(8), 0) })
         }
-        title.text = "Scegli una categoria  ·  ${c.size}"
+        title.text = "Scegli una categoria  ·  ${cats.size - 1}"
         firstChip?.requestFocus()
     }
+    /** Elenco di una categoria; per quelle aggiunte dall'app si filtra l'elenco completo dei film. */
+    private fun catItems(x: Xtream, t: Int, c: Cat): List<Item> =
+        if (Attori.isVirtual(c)) Attori.pick(c, allCache[t] ?: x.items(t, null).also { allCache[t] = it })
+        else x.items(t, c.id)
+
     private fun openCat(c: Cat) {
         val x = xt ?: return
         backItems = null; curCat = if (c.id == "__fav") null else c
@@ -867,7 +872,7 @@ class MainActivity : Activity() {
         val t = tab
         thread {
             try {
-                val l = x.items(t, c.id)
+                val l = catItems(x, t, c)
                 ui.post { if (tab == t) showItems(l, c.name) }
             } catch (_: Exception) { ui.post { title.text = "Impossibile caricare ${c.name}" } }
         }
@@ -943,7 +948,7 @@ class MainActivity : Activity() {
             try {
                 // Dentro una categoria si cerca solo lì; altrimenti su diretta, film e serie insieme.
                 val pools: List<List<Item>> = if (cat != null) {
-                    listOf(catItemsCache["$t0:${cat.id}"] ?: x.items(t0, cat.id).also { catItemsCache["$t0:${cat.id}"] = it })
+                    listOf(catItemsCache["$t0:${cat.id}"] ?: catItems(x, t0, cat).also { catItemsCache["$t0:${cat.id}"] = it })
                 } else listOf(LIVE, VOD, SERIE).map { t -> allCache[t] ?: x.items(t, null).also { allCache[t] = it } }
                 var res = ArrayList<Item>()
                 for (all in pools) {

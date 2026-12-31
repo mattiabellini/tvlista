@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
@@ -11,8 +11,8 @@ android {
         applicationId = "it.mattia.tvlista"
         minSdk = 21
         targetSdk = 34
-        versionCode = 20
-        versionName = "5.5"
+        versionCode = 21
+        versionName = "5.6"
     }
 
     // La firma usa la chiave locale se TVLISTA_KEYDIR punta alla cartella che la contiene.
