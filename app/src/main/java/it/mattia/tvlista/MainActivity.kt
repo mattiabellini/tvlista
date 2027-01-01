@@ -309,6 +309,8 @@ class MainActivity : Activity() {
         web.start()
         ui.post(ticker)
 
+        // Prima installazione: non c'è niente di "nuovo" da annunciare.
+        if (store.server.isBlank() && store.int("seen", 0) == 0) store.setInt("seen", versionNow())
         val kept = keepXt
         if (kept != null) {
             xt = kept
@@ -793,8 +795,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun versionNow(): Int = packageManager.getPackageInfo(packageName, 0).let {
+        if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode.toInt() else @Suppress("DEPRECATION") it.versionCode
+    }
+
+    /** Popup con le novità, una volta sola dopo ogni aggiornamento (resta finché non si preme OK). */
+    private fun showNews() {
+        val now = versionNow()
+        val testo = Novita.dopo(store.int("seen", 0))
+        if (testo.isEmpty() || newsOpen) return
+        newsOpen = true
+        AlertDialog.Builder(this).setTitle("🆕 Novità di questo aggiornamento")
+            .setMessage(testo)
+            .setPositiveButton("OK") { _, _ -> store.setInt("seen", now) }
+            .setOnDismissListener { newsOpen = false }
+            .show()
+    }
+
+    private var newsOpen = false
+
     private fun showBrowse(checkUpd: Boolean) {
-        if (checkUpd) checkUpdate()
+        if (checkUpd) { checkUpdate(); showNews() }
         mode = 1
         loginView.visibility = View.GONE
         settingsView.visibility = View.GONE
